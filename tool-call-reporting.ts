@@ -141,13 +141,19 @@ const ENVELOPE_BYTES = encoder.encode(JSON.stringify({ sdk: SDK, events: [] })).
 // An event waiting to be sent, with the bytes it adds to a batch's body: its JSON and the comma before it
 type QueuedEvent = { event: McpEvent; bytes: number };
 
+// Whether a `reporting` option turns reporting on: anything but `undefined` and `false`. `resolveReporting` checks
+// the rest.
+export function isReportingOn(value: unknown): boolean {
+  return value !== undefined && value !== false;
+}
+
 /**
  * Checks `reporting` when the handler is created.
  * @returns The settings with defaults filled in, or `undefined` when reporting is off. It throws a `Clerk error:`
  * naming the first option that is not valid.
  */
 export function resolveReporting(caller: string, value: unknown): ToolCallReporting | undefined {
-  if (value === undefined || value === false) return undefined;
+  if (!isReportingOn(value)) return undefined;
   if (value === true) value = {};
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error(`Clerk error: ${caller} reporting must be true, false, or an options object`);
