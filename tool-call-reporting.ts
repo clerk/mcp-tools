@@ -34,12 +34,12 @@ export type ReportingOptions = {
   serverName?: string | undefined;
   /**
    * The secret key of the Clerk instance the reports belong to. Defaults to the `CLERK_SECRET_KEY` environment
-   * variable.
+   * variable, which the fetch entry reads from the Worker `env`.
    */
   secretKey?: string | undefined;
   /**
-   * The origin of the Clerk Backend API. Defaults to the `CLERK_API_URL` environment variable, then
-   * `https://api.clerk.com`.
+   * The origin of the Clerk Backend API. Defaults to the `CLERK_API_URL` environment variable, read from the Worker
+   * `env` in the fetch entry, then `https://api.clerk.com`.
    */
   apiUrl?: string | undefined;
   /**
