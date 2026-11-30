@@ -845,6 +845,92 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
     }
   });
 
+  test('passes handlerOptions to createMcpHandler', async () => {
+    const call = () =>
+      modernRequest(accessToken(), 'tools/call', { name: 'whoami', arguments: {} });
+    const limited = createClerkMcpWorker({
+      resourceUrl,
+      server: greetingServer,
+      handlerOptions: { maxRequestBodySize: 64 },
+    });
+    const streaming = createClerkMcpWorker({
+      resourceUrl,
+      server: greetingServer,
+      handlerOptions: { responseMode: 'sse' },
+    });
+
+    const tooLarge = await limited.fetch(call(), workerEnv, ctx);
+    const streamed = await streaming.fetch(call(), workerEnv, ctx);
+
+    expect(tooLarge.status).toBe(413);
+    expect(streamed.status).toBe(200);
+    expect(streamed.headers.get('content-type')).toContain('text/event-stream');
+  });
+
+  test('publishes notify events on the bus passed in handlerOptions, before any request too', () => {
+    const bus = { publish: vi.fn(), subscribe: vi.fn(() => () => {}) };
+    const worker = createClerkMcpWorker({
+      resourceUrl,
+      server: greetingServer,
+      handlerOptions: { bus },
+    });
+
+    worker.notify.toolsChanged();
+    worker.notify.promptsChanged();
+    worker.notify.resourcesChanged();
+    worker.notify.resourceUpdated('notes://user_123');
+
+    expect(bus.publish.mock.calls).toEqual([
+      [{ kind: 'tools_list_changed' }],
+      [{ kind: 'prompts_list_changed' }],
+      [{ kind: 'resources_list_changed' }],
+      [{ kind: 'resource_updated', uri: 'notes://user_123' }],
+    ]);
+  });
+
+  test("gives every Worker env's MCP handler one bus by default, which notify publishes on", async () => {
+    const buses: unknown[] = [];
+    vi.doMock('@modelcontextprotocol/server', async (importOriginal) => {
+      const sdk = await importOriginal<typeof import('@modelcontextprotocol/server')>();
+      return {
+        ...sdk,
+        createMcpHandler: ((factory, handlerOptions) => {
+          buses.push(handlerOptions?.bus);
+          return sdk.createMcpHandler(factory, handlerOptions);
+        }) satisfies typeof sdk.createMcpHandler,
+      };
+    });
+    try {
+      const worker = createClerkMcpWorker({ resourceUrl, server: greetingServer });
+      // Nothing to publish to yet
+      expect(() => worker.notify.toolsChanged()).not.toThrow();
+
+      await worker.fetch(modernRequest(accessToken(), 'server/discover'), workerEnv, ctx);
+      await worker.fetch(modernRequest(accessToken(), 'server/discover'), { ...workerEnv }, ctx);
+
+      expect(buses).toHaveLength(2);
+      expect(buses[1]).toBe(buses[0]);
+      const listener = vi.fn();
+      (buses[0] as { subscribe(listener: unknown): () => void }).subscribe(listener);
+      worker.notify.resourceUpdated('notes://user_123');
+      expect(listener).toHaveBeenCalledWith({ kind: 'resource_updated', uri: 'notes://user_123' });
+    } finally {
+      vi.doUnmock('@modelcontextprotocol/server');
+    }
+  });
+
+  test('throws at setup with handlerOptions that are not an object', () => {
+    expect(() =>
+      createClerkMcpWorker({
+        resourceUrl,
+        server: greetingServer,
+        handlerOptions: 'json' as never,
+      }),
+    ).toThrow(
+      'Clerk error: createClerkMcpWorker from @clerk/mcp-tools/fetch handlerOptions must be an object of createMcpHandler options',
+    );
+  });
+
   test('throws at setup without a server factory, or without a resourceUrl or verifyToken', () => {
     expect(() => createClerkMcpWorker({ resourceUrl } as never)).toThrow(
       'Clerk error: createClerkMcpWorker from @clerk/mcp-tools/fetch needs a server factory',

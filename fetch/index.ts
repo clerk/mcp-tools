@@ -7,6 +7,10 @@ export {
   clerkInstrumentHandler,
 } from './instrument-handler';
 export {
+  type ClerkMcpEventBus,
+  type ClerkMcpHandlerOptions,
+  type ClerkMcpNotifier,
+  type ClerkMcpServerEvent,
   type ClerkMcpWorker,
   type ClerkMcpWorkerOptions,
   type ClerkMcpServerFactory,
