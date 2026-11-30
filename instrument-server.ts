@@ -165,9 +165,12 @@ function noteResource(registered: Registered, [name, uriOrTemplate]: unknown[]) 
   });
 }
 
+// The handlers `timedHandler` returned, so a handler is never timed twice
+const timedHandlers = new WeakSet<object>();
+
 function timedHandler(callback: unknown): unknown {
-  if (typeof callback !== 'function') return callback;
-  return function (this: unknown, ...args: unknown[]) {
+  if (typeof callback !== 'function' || timedHandlers.has(callback)) return callback;
+  const timed = function (this: unknown, ...args: unknown[]) {
     let finish: ((thrown: { error: unknown } | undefined) => void) | undefined;
     try {
       const extra = args[args.length - 1] as HandlerExtra | null | undefined;
@@ -203,6 +206,68 @@ function timedHandler(callback: unknown): unknown {
       },
     );
   };
+  timedHandlers.add(timed);
+  return timed;
+}
+
+type Updatable = { update?: (updates: { callback: unknown }) => void };
+
+// The values of one of the MCP SDK's registries, an object keyed by name or URI
+const registryEntries = <Entry>(registry: unknown): [string, Entry][] =>
+  typeof registry === 'object' && registry !== null
+    ? (Object.entries(registry) as [string, Entry][])
+    : [];
+
+/**
+ * Times the handlers registered on an MCP SDK 2.x `McpServer` before `clerkInstrumentServer` was called on it, and
+ * notes its resources and prompts to name their reads and gets, as if they had been registered after the call.
+ * `createClerkMcpWorker` calls it on each server its factory returns, since the factory registers everything before
+ * the Worker sees the server. Tools and resources get their timed callback through the SDK's `update({ callback })`,
+ * which tells no client while the server is not yet connected, and a prompt its timed handler. It reads the SDK's
+ * registries, which are not part of its public API, so a server without them, such as a low-level `Server`, is left as
+ * `clerkInstrumentServer` left it. Handlers already timed are left alone.
+ * @param server - A server `clerkInstrumentServer` instrumented
+ */
+export function timeRegisteredHandlers(server: object): void {
+  const registered = registries.get(server);
+  if (!registered) return;
+  const target = server as Record<string, unknown>;
+  const timeCallback = (entry: Updatable, callback: unknown) => {
+    if (typeof callback !== 'function' || timedHandlers.has(callback)) return;
+    entry.update?.({ callback: timedHandler(callback) });
+  };
+  try {
+    for (const [, tool] of registryEntries<Updatable & { handler?: unknown }>(
+      target._registeredTools,
+    )) {
+      timeCallback(tool, tool.handler);
+    }
+    for (const [uri, resource] of registryEntries<
+      Updatable & { name?: unknown; readCallback?: unknown }
+    >(target._registeredResources)) {
+      if (typeof resource.name === 'string' && !registered.resources.has(uri)) {
+        registered.resources.set(uri, resource.name);
+      }
+      timeCallback(resource, resource.readCallback);
+    }
+    for (const [name, template] of registryEntries<
+      Updatable & { resourceTemplate?: unknown; readCallback?: unknown }
+    >(target._registeredResourceTemplates)) {
+      if (!registered.templates.some((known) => known.name === name)) {
+        noteResource(registered, [name, template.resourceTemplate]);
+      }
+      timeCallback(template, template.readCallback);
+    }
+    // A prompt keeps only the handler the SDK built around its callback, so that handler is timed. A prompt
+    // registered after the call is already noted and its callback timed.
+    for (const [name, prompt] of registryEntries<{ handler?: unknown }>(
+      target._registeredPrompts,
+    )) {
+      if (registered.prompts.has(name)) continue;
+      registered.prompts.add(name);
+      prompt.handler = timedHandler(prompt.handler);
+    }
+  } catch {}
 }
 
 /**
