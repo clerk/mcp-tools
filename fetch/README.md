@@ -138,6 +138,22 @@ export default createClerkMcpWorker<Env>({
 
 `authInfo` is `undefined` for a request that `discoverable` or `publicAccess` let through, in both the `server` factory of `createClerkMcpWorker` and the handler `clerkInstrumentHandler` serves. Set `discoverable: false` to require a token for every request. See [Public access](../README.md#public-access-sign-in-only-when-needed) in the main guide for every rule.
 
+### Cloudflare Agents `McpAgent`
+
+`McpAgent.serve(path)` from Cloudflare's `agents` package returns a Worker handler, so `clerkInstrumentHandler` can wrap it as a function handler. An `McpAgent` reads `this.props` from `ctx.props`, which the OAuth Provider Library sets, so set it from the verified auth info before calling the handler. The props are kept in the agent's Durable Object storage, so pass only what the tools need, never `authInfo.token`. The server runs in that Durable Object, outside the request `clerkInstrumentHandler` saw, so with `reporting` only the auth check's `401`, `403`, and `421` are reported, not tool calls. Cloudflare now recommends `createMcpHandler` over `McpAgent` for new servers.
+
+```ts
+const mcpAgent = MyMCP.serve('/mcp');
+
+const authedHandler = clerkInstrumentHandler<Env>(
+  (request, { authInfo, env, ctx }) => {
+    ctx.props = { userId: isClerkAuthInfo(authInfo) ? authInfo.extra.userId : undefined };
+    return mcpAgent.fetch(request, env, ctx);
+  },
+  { resourceUrl: 'https://mcp.example.com/mcp' },
+);
+```
+
 ### With Custom Authentication
 
 ```ts
