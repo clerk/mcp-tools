@@ -775,7 +775,7 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
     return server;
   };
 
-  test('passes each server to clerkInstrumentServer and reports its tool calls with reporting on', async () => {
+  test('passes each server to clerkInstrumentServer and reports its tool calls, with the handler time, with reporting on', async () => {
     const sink = reportSink();
     const worker = serveWorker(
       fetchEntry.createClerkMcpWorker({
@@ -789,10 +789,30 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
     await callTools(worker.fetch);
     await worker.settled();
 
-    // The tools were registered before the Worker instrumented the server, so they report no handler time
-    expect(sink.calls()).toEqual(
-      expectedCalls().map(({ handler_ms: _handlerMs, ...call }) => call),
+    // The factory registered the tools before the Worker instrumented the server, and they are still timed
+    expect(sink.calls()).toEqual(expectedCalls());
+  });
+
+  test('reports a tool the factory registered that threw as a throw, and one that returned an error as returned', async () => {
+    const sink = reportSink();
+    const worker = serveWorker(
+      fetchEntry.createClerkMcpWorker({
+        resourceUrl: RESOURCE_URL,
+        clerkClient,
+        reporting: { fetch: sink.fetch },
+        server: () => {
+          const server = new McpServerV2({ name: 'acme-mcp', version: '1.0.0' });
+          registerFailingTools(server);
+          return server;
+        },
+      }),
     );
+
+    await callFailingTools(worker.fetch);
+    await worker.settled();
+
+    expect(outcomesOf(sink)).toEqual(instrumentedOutcomes);
+    expectNoErrorText(sink);
   });
 
   test('reports the handler time of tools a factory registers after calling clerkInstrumentServer itself', async () => {
@@ -1457,6 +1477,28 @@ describe.each<{
         reporting: { fetch: sink.fetch, secretKey: SECRET_KEY },
       });
       await useEverything((input, init) => route(new Request(input, withUserAgent(init))));
+      return {};
+    },
+  },
+  {
+    adapter: 'fetch createClerkMcpWorker, MCP SDK 2.x, registered before it instruments the server',
+    run: async (sink) => {
+      const worker = workerHarness(
+        fetchEntry.createClerkMcpWorker({
+          resourceUrl: RESOURCE_URL,
+          clerkClient,
+          reporting: { fetch: sink.fetch, secretKey: SECRET_KEY },
+          server: () => {
+            const server = new McpServerV2({ name: 'acme-mcp', version: '1.0.0' });
+            registerEverything(server, 'v2');
+            return server;
+          },
+        }).fetch,
+        {},
+        { cloudflare: false },
+      );
+      await useEverything(worker.fetch);
+      await worker.settled();
       return {};
     },
   },
