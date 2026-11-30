@@ -82,9 +82,9 @@ const reportingKeys: ReadonlySet<string> = new Set<keyof ReportingOptions>([
   'fetch',
 ]);
 
-// Each pattern and limit matches the validation of `POST /v1/mcp_events`, which drops an event with an invalid
-// field and counts it out of `accepted`, so a value that would fail it is left out here instead, and the rest of the
-// event is still recorded.
+// Each pattern and limit matches the validation of `POST /v1/mcp_events`, which strips an invalid optional field and
+// keeps the event, but skips an event with an invalid required field and counts it out of `accepted`. A value that
+// would fail it is left out here instead, so it is never sent, and an event without a valid required field is not sent.
 const TOOL_NAME_PATTERN = /^[A-Za-z0-9_./-]{1,128}$/;
 const SERVER_NAME_PATTERN = /^[A-Za-z0-9 _.:@/-]{1,128}$/;
 const ERROR_CODE_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
