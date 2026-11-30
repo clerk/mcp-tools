@@ -2,7 +2,7 @@ import type { McpHttpHandler, McpServer } from '@modelcontextprotocol/server';
 
 import type { AuthInfo } from '../mcp-types';
 import type { ClerkEnv } from '../bearer-auth';
-import { clerkInstrumentServer } from '../instrument-server';
+import { clerkInstrumentServer, timeRegisteredHandlers } from '../instrument-server';
 import { isReportingOn } from '../tool-call-reporting';
 import {
   type McpAuthOptions,
@@ -65,7 +65,8 @@ const createClerkMcpWorkerCallForm =
  * `clerkInstrumentHandler`.
  *
  * With `reporting`, it passes each server the factory returns to `clerkInstrumentServer`, and reports its MCP activity
- * and each 401, 403 or 421 as `clerkInstrumentHandler` does.
+ * and each 401, 403 or 421 as `clerkInstrumentHandler` does. Its tools, resources and prompts report how long their
+ * handlers ran, and a handler that threw as a throw, although the factory registered them before the call.
  * @param options - The `server` factory, and the options of `clerkInstrumentHandler`: `resourceUrl` (or
  * `verifyToken`), `requiredScopes`, `challengeScopes`, `discoverable`, `publicAccess`, `clerkClient`,
  * `onAuthFailure`, and `reporting`
@@ -111,7 +112,10 @@ export function createClerkMcpWorker<Env = ClerkEnv, Ctx = WorkerExecutionContex
     if (cached) return cached;
     const created = createSdkHandler(async ({ authInfo }) => {
       const mcpServer = await server({ authInfo: authInfo as AuthInfo | undefined, env });
-      return instrument ? clerkInstrumentServer(mcpServer) : mcpServer;
+      if (!instrument) return mcpServer;
+      // The factory registered its tools before this call, so the handlers it registered are timed here
+      timeRegisteredHandlers(clerkInstrumentServer(mcpServer));
+      return mcpServer;
     }).catch((error: unknown) => {
       // So a later request tries again
       if (key) handlers.delete(key);
