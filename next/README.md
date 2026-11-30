@@ -232,7 +232,9 @@ Pass an options object instead of `true` to turn fields off, or to choose which 
 export const mcpAuthOptions = {
   resourceUrl: 'https://mcp.example.com/mcp',
   reporting: {
-    ipAddress: (req) => req.headers.get('x-forwarded-for')?.split(',')[0],
+    // The entry your own proxy appended, the last one when a single proxy you run sits in front of the app. The
+    // client can send any entries before it, so never take the first.
+    ipAddress: (req) => req.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim(),
     userAgent: false,
     identity: false,
     tools: (toolName) => toolName !== 'healthcheck',
