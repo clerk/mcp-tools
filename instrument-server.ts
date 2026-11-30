@@ -26,8 +26,12 @@ type JsonRpcMessage = {
 
 type ObservableTransport = {
   onmessage?: (this: unknown, message: unknown, extra?: { authInfo?: unknown }) => unknown;
+  onclose?: (this: unknown, ...rest: unknown[]) => unknown;
   send: (this: unknown, message: unknown, ...rest: unknown[]) => Promise<unknown>;
 };
+
+// A request waiting for its response: what to report once it is sent, and, for a tool call, once the client cancels it
+type PendingRequest = { respond: (response: JsonRpcMessage) => void; cancel?: () => void };
 
 const instrumentedServers = new WeakSet<object>();
 const observedTransports = new WeakSet<object>();
@@ -422,8 +426,10 @@ function requestKey(id: unknown): string | undefined {
   return undefined;
 }
 
-// The server sets `onmessage` while connecting, so it is wrapped after `connect` resolves, before the transport
-// delivers any message. Observation never throws into the transport.
+// The server sets `onmessage` and `onclose` while connecting, so they are wrapped after `connect` resolves, before the
+// transport delivers any message. Observation never throws into the transport. A tool call the client cancels with
+// `notifications/cancelled` gets no response, so it is reported then, as an error with the code `cancelled`, and a
+// request still waiting when the transport closes is let go, so a long-lived session does not hold it.
 function observeTransport(transport: unknown, server: object) {
   const target = transport as Partial<ObservableTransport> | null;
   if (!target || observedTransports.has(target)) return;
@@ -431,7 +437,7 @@ function observeTransport(transport: unknown, server: object) {
   if (typeof onmessage !== 'function' || typeof send !== 'function') return;
   observedTransports.add(target);
 
-  const pending = new Map<string, (response: JsonRpcMessage) => void>();
+  const pending = new Map<string, PendingRequest>();
 
   target.onmessage = function (message, extra) {
     try {
@@ -452,13 +458,16 @@ function observeTransport(transport: unknown, server: object) {
           );
           const unknown = isUnknownTool(server, toolName);
           if (finish) {
-            pending.set(key, (response) => {
-              const outcome = toolCallOutcome(response);
-              finish(
-                unknown && outcome.status === 'error'
-                  ? { status: 'error', errorCode: 'not_found' }
-                  : outcome,
-              );
+            pending.set(key, {
+              respond: (response) => {
+                const outcome = toolCallOutcome(response);
+                finish(
+                  unknown && outcome.status === 'error'
+                    ? { status: 'error', errorCode: 'not_found' }
+                    : outcome,
+                );
+              },
+              cancel: () => finish({ status: 'error', errorCode: 'cancelled' }),
             });
           }
         }
@@ -466,14 +475,29 @@ function observeTransport(transport: unknown, server: object) {
         const observed = observeRequest(server, method, params as Params);
         const finish = observed && context.startRequest(serverNameOf(server), key);
         if (observed && finish) {
-          pending.set(key, (response) => {
-            const report = observed(response);
-            if (report) finish(report.fields, report.outcome);
+          pending.set(key, {
+            respond: (response) => {
+              const report = observed(response);
+              if (report) finish(report.fields, report.outcome);
+            },
           });
+        }
+      } else if (method === 'notifications/cancelled' && pending.size > 0) {
+        const cancelled = requestKey((params as { requestId?: unknown } | null)?.requestId);
+        const request = cancelled === undefined ? undefined : pending.get(cancelled);
+        if (request && cancelled !== undefined) {
+          pending.delete(cancelled);
+          request.cancel?.();
         }
       }
     } catch {}
     return onmessage.call(this, message, extra);
+  };
+
+  const { onclose } = target;
+  target.onclose = function (...rest) {
+    pending.clear();
+    return onclose?.call(this, ...rest);
   };
 
   target.send = function (message, ...rest) {
@@ -481,10 +505,10 @@ function observeTransport(transport: unknown, server: object) {
       if (pending.size > 0) {
         const response = (message ?? {}) as JsonRpcMessage;
         const key = response.method === undefined ? requestKey(response.id) : undefined;
-        const finish = key === undefined ? undefined : pending.get(key);
-        if (finish && key !== undefined) {
+        const request = key === undefined ? undefined : pending.get(key);
+        if (request && key !== undefined) {
           pending.delete(key);
-          finish(response);
+          request.respond(response);
         }
       }
     } catch {}
