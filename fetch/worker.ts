@@ -3,7 +3,11 @@ import type { McpHttpHandler, McpServer } from '@modelcontextprotocol/server';
 import type { AuthInfo } from '../mcp-types';
 import { type ClerkEnv, authorizationServerMetadataAnswer } from '../bearer-auth';
 import { methodAnswer } from '../discovery-response';
-import { clerkInstrumentServer, timeRegisteredHandlers } from '../instrument-server';
+import {
+  type InstrumentableMcpServer,
+  clerkInstrumentServer,
+  timeRegisteredHandlers,
+} from '../instrument-server';
 import { metadataCorsHeaders } from '../server';
 import { isReportingOn } from '../tool-call-reporting';
 import {
@@ -15,7 +19,7 @@ import {
 
 // MCP SDK 2.x is an optional peer: a Worker that only uses `clerkInstrumentHandler` may not have it. So this module
 // imports only its types, and loads it with `import()` inside `try` on the first request, as the adapters load Clerk
-// packages.
+// packages. Its exported types name no SDK type, so the declarations a Worker type-checks against import no SDK.
 
 /**
  * The server factory `createClerkMcpWorker` calls for each MCP request, with the request's verified `authInfo` and the
@@ -24,12 +28,13 @@ import {
  * `server/discover` probe. Narrow it with `isClerkAuthInfo` before reading Clerk fields such as `extra.userId`. It gets
  * no `ctx`: the MCP handler that calls it is shared by every request with the same `env`, and the SDK passes the
  * factory only the auth info, so a Worker whose tools need `ctx.waitUntil` serves its own handler with
- * `clerkInstrumentHandler`.
+ * `clerkInstrumentHandler`. Its return type names only the `connect` method every MCP server has, so these declarations
+ * import no SDK type.
  */
 export type ClerkMcpServerFactory<Env = ClerkEnv> = (context: {
   authInfo: AuthInfo | undefined;
   env: Env;
-}) => McpServer | Promise<McpServer>;
+}) => InstrumentableMcpServer | Promise<InstrumentableMcpServer>;
 
 /**
  * A change event for the `subscriptions/listen` streams of MCP SDK 2.x, as its `ServerEvent`: each kind is sent as
@@ -196,7 +201,11 @@ export function createClerkMcpWorker<Env = ClerkEnv, Ctx = WorkerExecutionContex
     if (cached) return cached;
     const created = createSdkHandler(
       async ({ authInfo }) => {
-        const mcpServer = await server({ authInfo: authInfo as AuthInfo | undefined, env });
+        // The factory's type names no SDK type, so the `McpServer` it returns is typed as one here
+        const mcpServer = (await server({
+          authInfo: authInfo as AuthInfo | undefined,
+          env,
+        })) as McpServer;
         if (!instrument) return mcpServer;
         // The factory registered its tools before this call, so the handlers it registered are timed here
         timeRegisteredHandlers(clerkInstrumentServer(mcpServer));
