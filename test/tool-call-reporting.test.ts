@@ -1627,6 +1627,9 @@ describe('client IDs in reports', () => {
     ['a URL with a newline', 'https://app.example.com/client\n'],
     ['a URL with a leading space', ' https://app.example.com/client'],
     ['a URL with a non-ASCII character', 'https://app.example.com/clïent'],
+    ['a URL with an apostrophe in its path', "https://app.example.com/o'brien/client"],
+    ['a URL with an apostrophe in its query', "https://app.example.com/client?name=o'brien"],
+    ['a URL with an apostrophe in its host', "https://app.example'.com/client"],
     ['a URL with an invalid port', 'https://app.example.com:99999/client'],
   ])('leave out %s', async (_, sent) => {
     const { clientId, sink } = await reportedClientId(sent);
