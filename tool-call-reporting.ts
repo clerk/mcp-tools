@@ -34,12 +34,12 @@ export type ReportingOptions = {
   serverName?: string | undefined;
   /**
    * The secret key of the Clerk instance the reports belong to. Defaults to the `CLERK_SECRET_KEY` environment
-   * variable.
+   * variable, which the fetch entry reads from the Worker `env`.
    */
   secretKey?: string | undefined;
   /**
-   * The origin of the Clerk Backend API. Defaults to the `CLERK_API_URL` environment variable, then
-   * `https://api.clerk.com`.
+   * The origin of the Clerk Backend API. Defaults to the `CLERK_API_URL` environment variable, read from the Worker
+   * `env` in the fetch entry, then `https://api.clerk.com`.
    */
   apiUrl?: string | undefined;
   /**
@@ -135,13 +135,19 @@ const ENVELOPE_BYTES = encoder.encode(JSON.stringify({ sdk: SDK, events: [] })).
 // An event waiting to be sent, with the bytes it adds to a batch's body: its JSON and the comma before it
 type QueuedEvent = { event: McpEvent; bytes: number };
 
+// Whether a `reporting` option turns reporting on: anything but `undefined` and `false`. `resolveReporting` checks
+// the rest.
+export function isReportingOn(value: unknown): boolean {
+  return value !== undefined && value !== false;
+}
+
 /**
  * Checks `reporting` when the handler is created.
  * @returns The settings with defaults filled in, or `undefined` when reporting is off. It throws a `Clerk error:`
  * naming the first option that is not valid.
  */
 export function resolveReporting(caller: string, value: unknown): ToolCallReporting | undefined {
-  if (value === undefined || value === false) return undefined;
+  if (!isReportingOn(value)) return undefined;
   if (value === true) value = {};
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error(`Clerk error: ${caller} reporting must be true, false, or an options object`);
@@ -523,6 +529,40 @@ export function beginToolCallContext({
  * larger one is reported without them.
  */
 export const AUTH_FAILURE_BODY_LIMIT = 64 * 1024;
+
+// How long a refused request's answer waits for a small body to arrive, for its report
+const AUTH_FAILURE_BODY_WAIT_MS = 500;
+
+/**
+ * Waits for the body of a refused request to be read, when its `Content-Length` says it is small enough to report, for at
+ * most `AUTH_FAILURE_BODY_WAIT_MS`. Cloudflare Workers refuse to read a request's body once its response has been
+ * sent, so a body read only afterwards would leave the report without its method and tool name. A body without a
+ * `Content-Length`, or too large to report, is still read afterwards, where the runtime allows it, so the answer never
+ * waits on a body that may never end.
+ * @param contentLength - The request's `Content-Length` header
+ * @param body - The body the adapter started reading for `reportAuthFailure`
+ * @returns A promise for the adapter to await before it answers, or `undefined` when it should answer at once
+ */
+export function untilSmallBodyRead(
+  contentLength: string | null | undefined,
+  body: Promise<unknown>,
+): Promise<void> | undefined {
+  if (
+    contentLength == null ||
+    !/^\d+$/.test(contentLength) ||
+    Number(contentLength) > AUTH_FAILURE_BODY_LIMIT
+  ) {
+    return undefined;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    body.then(
+      () => undefined,
+      () => undefined,
+    ),
+    new Promise<void>((resolve) => (timer = setTimeout(resolve, AUTH_FAILURE_BODY_WAIT_MS))),
+  ]).finally(() => clearTimeout(timer));
+}
 
 /**
  * Why `clerkInstrumentHandler` answered a request with a 401, 403 or 421, and, for a 403, the auth info of the token
@@ -1004,5 +1044,38 @@ export function onResponseEnd(response: Response, onEnd: () => void): Response {
     status: response.status,
     statusText: response.statusText,
     headers: response.headers,
+  });
+}
+
+/**
+ * Sends the request's reports once `response` is over, with `keepAlive`, such as `ctx.waitUntil`, holding the runtime
+ * open for them, and warns once if the request never reached an instrumented server. `keepAlive` calls `start` for
+ * the work to keep alive; one that throws before calling it, as where the runtime has no `waitUntil`, sends no reports
+ * at the end, leaving them to the reporter's own timer. `keepAlive` may return a promise, which is awaited, and may
+ * throw or reject: the response is sent either way.
+ * @returns The response to send in place of `response`
+ */
+export async function flushAfterResponse(
+  response: Response,
+  {
+    caller,
+    context,
+    reporting,
+    request,
+  }: { caller: string; context: ToolCallContext; reporting: object; request: Request },
+  keepAlive: (start: () => Promise<void>) => unknown,
+): Promise<Response> {
+  let ended!: () => void;
+  const end = new Promise<void>((resolve) => (ended = resolve));
+  try {
+    await keepAlive(() => end.then(() => context.flush()));
+  } catch {}
+  return onResponseEnd(response, () => {
+    checkToolCallContext(caller, context, reporting, {
+      method: request.method,
+      status: response.status,
+      mcpMethod: request.headers.get('mcp-method'),
+    });
+    ended();
   });
 }
