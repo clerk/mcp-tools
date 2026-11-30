@@ -195,8 +195,8 @@ function honoApp(
   };
 }
 
-// A Cloudflare Worker serving its requests with `serve`, keeping the work it passes to `ctx.waitUntil`. With
-// `cloudflare` on, each request has `cf` and the `cf-connecting-ip` Cloudflare sets
+// A Cloudflare Worker serving its requests with `serve`, keeping the work it passes to `ctx.waitUntil`. Each request
+// has `cf` and the `cf-connecting-ip` Cloudflare sets, which no report may carry
 function workerHarness(
   serve: (
     request: Request,
@@ -204,7 +204,6 @@ function workerHarness(
     ctx: fetchEntry.WorkerExecutionContext,
   ) => Promise<Response>,
   env: Record<string, unknown> = {},
-  { cloudflare = true } = {},
 ) {
   const waits: Promise<unknown>[] = [];
   const ctx = {
@@ -214,7 +213,6 @@ function workerHarness(
   return {
     fetch: (input: string | URL, init?: RequestInit) => {
       const request = new Request(input, withUserAgent(init));
-      if (!cloudflare) return serve(request, env, ctx);
       request.headers.set('cf-connecting-ip', '203.0.113.9');
       return serve(Object.assign(request, { cf: { colo: 'YYZ' } }), env, ctx);
     },
@@ -697,7 +695,7 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/fetch', () => {
 
     expect(worker.waits.length).toBeGreaterThan(0);
     await worker.settled();
-    expect(sink.calls()).toEqual(expectedCalls({ ip_address: '203.0.113.9' }));
+    expect(sink.calls()).toEqual(expectedCalls());
     expect(sink.requests[0]).toEqual({
       url: 'https://api.clerk.com/v1/mcp_events',
       authorization: `Bearer ${SECRET_KEY}`,
@@ -763,12 +761,23 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/fetch', () => {
       }),
     ).toThrow('Clerk error: clerkInstrumentHandler reporting has no ipAdress option');
   });
+
+  test.each(['ipAddress', 'userAgent'])(
+    'refuses the removed %s option when it is created',
+    (key) => {
+      expect(() =>
+        fetchEntry.clerkInstrumentHandler(sdkV2Handler(), {
+          resourceUrl: RESOURCE_URL,
+          reporting: { [key]: false } as never,
+        }),
+      ).toThrow(`Clerk error: clerkInstrumentHandler reporting has no ${key} option`);
+    },
+  );
 });
 
 describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
-  // These Worker requests have no `cf`, so their reports have no IP address
   const serveWorker = (worker: ReturnType<typeof fetchEntry.createClerkMcpWorker>) =>
-    workerHarness(worker.fetch, { CLERK_SECRET_KEY: SECRET_KEY }, { cloudflare: false });
+    workerHarness(worker.fetch, { CLERK_SECRET_KEY: SECRET_KEY });
   const createServer = () => {
     const server = new McpServerV2({ name: 'acme-mcp', version: '1.0.0' });
     registerTools(server);
@@ -1494,8 +1503,6 @@ describe.each<{
             return server;
           },
         }).fetch,
-        {},
-        { cloudflare: false },
       );
       await useEverything(worker.fetch);
       await worker.settled();
@@ -2949,7 +2956,7 @@ function withSessionId(init: RequestInit, sessionId: string | undefined): Reques
   };
 }
 
-describe.each<AuthFailureAdapter>(['hono', 'express', 'next'])(
+describe.each<AuthFailureAdapter>(['hono', 'express', 'next', 'fetch'])(
   'client details from clerkInstrumentHandler on %s',
   (adapter) => {
     test("are never sent: the client's IP address, user agent, and session ID, or a hash of it", async () => {
@@ -2986,9 +2993,10 @@ describe.each<AuthFailureAdapter>(['hono', 'express', 'next'])(
           expect(event).not.toHaveProperty(field);
         }
       }
-      expectGoldenShape(sink.bodies, { exact: adapter === 'hono' });
+      expectGoldenShape(sink.bodies, { exact: adapter === 'hono' || adapter === 'fetch' });
       const sent = JSON.stringify(sink.bodies);
-      for (const detail of [SESSION_ID, USER_AGENT, '198.51.100.4', '203.0.113.7', '127.0.0.1']) {
+      const addresses = ['198.51.100.4', '203.0.113.7', '127.0.0.1', '203.0.113.9'];
+      for (const detail of [SESSION_ID, USER_AGENT, ...addresses]) {
         expect(sent).not.toContain(detail);
       }
     });
