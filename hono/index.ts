@@ -32,7 +32,6 @@ import {
   AUTH_FAILURE_BODY_LIMIT,
   beginToolCallContext,
   checkToolCallContext,
-  hashSessionId,
   onResponseEnd,
   reportAuthFailure,
   reportingKey,
@@ -72,7 +71,7 @@ export type { AICatalogHandlerOptions, ServerCardHandlerOptions };
  * optional, and `clerkClient` is not allowed. `reporting` turns on MCP activity reporting. The deprecated `mcpAuth`
  * takes the same options without it.
  */
-export type McpAuthOptions = MiddlewareAuthOptions<Context> & ReportingOption<Context>;
+export type McpAuthOptions = MiddlewareAuthOptions<Context> & ReportingOption;
 
 /**
  * What `clerkInstrumentHandler` serves: the handler `createMcpHandler` from MCP SDK 2.x (`@modelcontextprotocol/server`)
@@ -606,7 +605,7 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
   );
   const { reporting: reportingOption, ...authOptions } = options;
   assertMcpAuthOptions('clerkInstrumentHandler', authOptions);
-  const reporting = resolveReporting<Context>('clerkInstrumentHandler', reportingOption);
+  const reporting = resolveReporting('clerkInstrumentHandler', reportingOption);
   const authenticate = honoAuthenticator(
     'clerkInstrumentHandler',
     authOptions,
@@ -624,10 +623,6 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
           reporting,
           answer,
           body,
-          request: c,
-          defaultIpAddress: () => honoIpAddress(c),
-          userAgent: () => c.req.header('user-agent'),
-          sessionIdHash: hashSessionId(keys.CLERK_PUBLISHABLE_KEY, c.req.header('mcp-session-id')),
           env: { secretKey: keys.CLERK_SECRET_KEY, apiUrl: keys.CLERK_API_URL },
         })
           .then((send) => send?.())
@@ -647,16 +642,10 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
     const request = await requestWithBody(c);
     if (authInfo) attachAuth(request, authInfo);
     const keys = env<ClerkEnv>(c);
-    const hashing =
-      reporting && hashSessionId(keys.CLERK_PUBLISHABLE_KEY, c.req.header('mcp-session-id'));
     const context = beginToolCallContext({
       caller: 'clerkInstrumentHandler',
       reporting,
       authInfo,
-      request: c,
-      defaultIpAddress: () => honoIpAddress(c),
-      userAgent: () => c.req.header('user-agent'),
-      sessionIdHash: hashing && (await hashing),
       env: { secretKey: keys.CLERK_SECRET_KEY, apiUrl: keys.CLERK_API_URL },
     });
 
@@ -712,17 +701,4 @@ function attachAuth(request: Request, authInfo: AuthInfo) {
   try {
     (request as Request & { auth?: AuthInfo }).auth = authInfo;
   } catch {}
-}
-
-/**
- * The client's address where the runtime reports it: `cf-connecting-ip` on Cloudflare Workers, whose requests have
- * `cf`, and the socket's address under `@hono/node-server`, which passes the Node.js request as `c.env.incoming`.
- */
-function honoIpAddress(c: Context): string | undefined {
-  if (typeof (c.req.raw as Request & { cf?: unknown }).cf === 'object') {
-    return c.req.header('cf-connecting-ip');
-  }
-  const address = (c.env as { incoming?: { socket?: { remoteAddress?: unknown } } } | undefined)
-    ?.incoming?.socket?.remoteAddress;
-  return typeof address === 'string' ? address : undefined;
 }
