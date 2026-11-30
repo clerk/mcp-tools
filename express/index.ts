@@ -161,7 +161,7 @@ export function mcpAuth(options: MiddlewareAuthOptions<express.Request>) {
 function expressAuthenticator(
   caller: string,
   options: MiddlewareAuthOptions<express.Request>,
-  onFailure?: (req: express.Request, answer: AuthFailureAnswer) => void,
+  onFailure?: (req: express.Request, res: express.Response, answer: AuthFailureAnswer) => void,
 ) {
   const authenticate = createBearerAuth(
     caller,
@@ -195,7 +195,7 @@ function expressAuthenticator(
         res.locals.mcpAuthFailure = result.failure;
         // Reporting must never change, fail or delay the answer
         try {
-          onFailure?.(req, {
+          onFailure?.(req, res, {
             failure: result.failure,
             status: result.status,
             authInfo: result.authInfo,
@@ -584,8 +584,8 @@ type NodeMcpHandler = (
  * lets through reaches `handler` with its auth info on `req.auth`, where MCP SDK transports read it.
  *
  * With `reporting`, it reports to Clerk the tool calls of each server passed to `clerkInstrumentServer`, and each 401,
- * 403 or 421 it answers. Reports are sent in batches as each authenticated response ends, about a second after a call,
- * or once 100 are waiting, with the `CLERK_SECRET_KEY` the app's environment has.
+ * 403 or 421 it answers. Reports are sent in batches as each response ends, about a second after a call, or once 100
+ * are waiting, with the `CLERK_SECRET_KEY` the app's environment has.
  * @param handler - The handler `createMcpHandler` from `@modelcontextprotocol/server` returns, which needs
  * `@modelcontextprotocol/node` installed, or an Express handler of your own
  * @param options - See `McpAuthOptions`. `clerkClient` defaults to `clerkClient` from `@clerk/express`, which reads
@@ -637,16 +637,19 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
     'clerkInstrumentHandler',
     authOptions,
     reporting &&
-      ((req, answer) => {
-        // Sent on the reporter's timer, or before Node.js exits. The body is the one `express.json()` already parsed,
-        // so nothing is read and the answer doesn't wait.
-        void reportAuthFailure({
+      ((req, res, answer) => {
+        // The body is the one `express.json()` already parsed, so nothing is read and the answer doesn't wait
+        const report = reportAuthFailure({
           caller: 'clerkInstrumentHandler',
           reporting,
           answer,
           body: failedRequestBody(req),
           env: { secretKey: process.env.CLERK_SECRET_KEY, apiUrl: process.env.CLERK_API_URL },
         });
+        // Sent as the response ends, as tool calls are, as well as on the reporter's timer and before Node.js exits.
+        // One request at a time sends, and the failures that arrive meanwhile go out in its next batch, so a burst of
+        // refused requests never makes a request to Clerk for each.
+        res.once('close', () => void report.then((send) => send?.(0)).catch(() => undefined));
       }),
   );
   let nodeHandler: Promise<NodeMcpHandler> | undefined;

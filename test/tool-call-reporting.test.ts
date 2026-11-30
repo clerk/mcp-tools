@@ -405,6 +405,60 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/express', () => {
     expect(sink.calls()[0]).toMatchObject({ tool_name: 'ping', status: 'success' });
   });
 
+  test('sends an auth failure as its response ends, without waiting for the batching timer', async () => {
+    const sink = reportSink();
+    const app = express();
+    app.use(express.json());
+    app.all(
+      '/mcp',
+      expressAdapter.clerkInstrumentHandler(sdkV2Handler(), {
+        resourceUrl: RESOURCE_URL,
+        clerkClient,
+        reporting: { fetch: sink.fetch, secretKey: SECRET_KEY },
+      }),
+    );
+
+    await withListening(app, async (baseUrl) => {
+      const response = await fetch(`${baseUrl}/mcp`, authFailureInit(undefined));
+      expect(response.status).toBe(401);
+      await response.text();
+      // Well before the one-second timer would send it
+      await vi.waitFor(() => expect(sink.events()).toHaveLength(1), { timeout: 300 });
+    });
+    expect(sink.events()[0]).toMatchObject({ type: 'auth_failure', reason: 'missing_token' });
+  });
+
+  test('sends a burst of auth failures in fewer requests to the Backend API than there were failures', async () => {
+    const sink = reportSink();
+    // A Backend API slow enough to answer that failures pile up while a batch is being sent
+    const slowFetch: typeof fetch = async (input, init) => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return sink.fetch(input, init);
+    };
+    const app = express();
+    app.use(express.json());
+    app.all(
+      '/mcp',
+      expressAdapter.clerkInstrumentHandler(sdkV2Handler(), {
+        resourceUrl: RESOURCE_URL,
+        clerkClient,
+        reporting: { fetch: slowFetch, secretKey: SECRET_KEY },
+      }),
+    );
+
+    await withListening(app, async (baseUrl) => {
+      const responses = await Promise.all(
+        Array.from({ length: 20 }, () => fetch(`${baseUrl}/mcp`, authFailureInit(undefined))),
+      );
+      for (const response of responses) {
+        expect(response.status).toBe(401);
+        await response.text();
+      }
+      await vi.waitFor(() => expect(sink.events()).toHaveLength(20), { timeout: 900 });
+    });
+    expect(sink.fetch.mock.calls.length).toBeLessThan(20);
+  });
+
   test('reports the tool calls of an MCP SDK 2.x handler, served through @modelcontextprotocol/node', async () => {
     const sink = reportSink();
     const app = express();
