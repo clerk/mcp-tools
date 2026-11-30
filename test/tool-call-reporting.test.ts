@@ -11,6 +11,7 @@ import { Hono } from 'hono';
 import { createMcpHandler as createVercelMcpHandler } from 'mcp-handler';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { z } from 'zod/v4';
+import { createBackendApiClient } from '../backend-api';
 import * as expressAdapter from '../express';
 import * as honoAdapter from '../hono';
 import { ERROR_CODE_META_KEY } from '../mcp-tool';
@@ -18,6 +19,7 @@ import * as nextAdapter from '../next';
 import { clerkInstrumentServer } from '../server';
 import {
   beginToolCallContext,
+  createReporter,
   normalizeIpAddress,
   reportAuthFailure,
   resolveReporting,
@@ -1740,6 +1742,70 @@ describe('tool call reports', () => {
     await context.flush();
 
     expect(sink.bodies.map((body) => body.events.length)).toEqual([100, 50]);
+  });
+
+  test('end a batch before its body reaches 120 KB, sending it without waiting', async () => {
+    const sink = reportSink();
+    const context = beginToolCallContext({
+      caller: 'clerkInstrumentHandler',
+      reporting: resolveReporting('clerkInstrumentHandler', {
+        fetch: sink.fetch,
+        secretKey: SECRET_KEY,
+      }),
+      authInfo: { token: 'token', clientId: 'client', scopes: [] },
+      request: undefined,
+      defaultIpAddress: () => undefined,
+      // The longest user agent sent, 512 characters of three bytes each, makes each event 1,679 bytes long
+      userAgent: () => '漢'.repeat(512),
+      sessionIdHash: undefined,
+      env: { secretKey: undefined, apiUrl: undefined },
+    })!;
+
+    const call = () => context.startToolCall('ping', 'acme-mcp')!({ status: 'success' });
+    for (let i = 0; i < 73; i++) call();
+    expect(sink.fetch).not.toHaveBeenCalled();
+    call();
+    expect(sink.fetch).toHaveBeenCalledTimes(1);
+    for (let i = 74; i < 150; i++) call();
+    await context.flush();
+
+    const sizes = sink.fetch.mock.calls.map(
+      ([, init]) => new TextEncoder().encode(String(init?.body)).length,
+    );
+    expect(sink.bodies.map((body) => body.events.length)).toEqual([73, 73, 4]);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(120 * 1024);
+  });
+
+  test('drop an event too large to send on its own, warning once', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const sink = reportSink();
+    const reporter = createReporter(
+      'clerkInstrumentHandler',
+      createBackendApiClient('clerkInstrumentHandler', {
+        secretKey: SECRET_KEY,
+        fetch: sink.fetch,
+      }),
+    );
+    const event = (toolName: string) =>
+      ({
+        type: 'tool_call',
+        occurred_at: Date.now(),
+        tool_name: toolName,
+        status: 'success',
+        duration_ms: 1,
+      }) as const;
+
+    reporter.enqueue(event('a'.repeat(120 * 1024)));
+    reporter.enqueue(event('ping'));
+    reporter.enqueue(event('b'.repeat(120 * 1024)));
+    await reporter.flush();
+
+    expect(sink.calls().map((call) => call.tool_name)).toEqual(['ping']);
+    expect(warn.mock.calls).toEqual([
+      [
+        'Clerk warning: clerkInstrumentHandler dropped an MCP event larger than the 122880 bytes a report to Clerk can carry',
+      ],
+    ]);
   });
 
   test('keep at most 1000 waiting while sends hang, dropping the oldest and warning once', async () => {

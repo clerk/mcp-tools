@@ -135,6 +135,8 @@ const IPV6_PATTERN =
 
 const EVENTS_PATH = '/v1/mcp_events';
 const MAX_BATCH_SIZE = 100;
+// `POST /v1/mcp_events` refuses a body over 128 KB, so a batch also ends before its JSON reaches this many bytes
+const MAX_BATCH_BYTES = 120 * 1024;
 const MAX_QUEUED = 1000;
 // Auth failures come from requests without a valid token, so anyone can cause them. They wait in their own, smaller
 // queue, so they never push out a tool call, and each reporter takes at most so many a minute.
@@ -149,6 +151,12 @@ const STATUS_HINTS: Partial<Record<number, string>> = {
 };
 const FLUSH_DELAY_MS = 1000;
 const SDK = { name: '@clerk/mcp-tools', version };
+const encoder = new TextEncoder();
+// The bytes of a batch's JSON body without its events
+const ENVELOPE_BYTES = encoder.encode(JSON.stringify({ sdk: SDK, events: [] })).length;
+
+// An event waiting to be sent, with the bytes it adds to a batch's body: its JSON and the comma before it
+type QueuedEvent = { event: McpEvent; bytes: number };
 
 /**
  * Checks `reporting` when the handler is created.
@@ -901,12 +909,13 @@ function reporterFor<Req>(
   return reporter;
 }
 
-function createReporter(
+export function createReporter(
   caller: string,
   client: ReturnType<typeof createBackendApiClient>,
 ): Reporter {
-  const queue: McpEvent[] = [];
-  const authFailures: McpEvent[] = [];
+  const queue: QueuedEvent[] = [];
+  const authFailures: QueuedEvent[] = [];
+  let queueBytes = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let inFlight = 0;
   let authWindowStart = 0;
@@ -949,6 +958,27 @@ function createReporter(
     (timer as { unref?: () => void }).unref?.();
   }
 
+  // The next batch: at most MAX_BATCH_SIZE events whose body stays within MAX_BATCH_BYTES, from the queue first and
+  // then the auth failures. Each event fits a batch on its own, so a batch is never empty.
+  function takeBatch(): McpEvent[] {
+    let bytes = ENVELOPE_BYTES;
+    const take = (source: QueuedEvent[], room: number) => {
+      let count = 0;
+      while (
+        count < Math.min(source.length, room) &&
+        bytes + source[count]!.bytes <= MAX_BATCH_BYTES
+      ) {
+        bytes += source[count]!.bytes;
+        count++;
+      }
+      return source.splice(0, count);
+    };
+    const fromQueue = take(queue, MAX_BATCH_SIZE);
+    queueBytes -= bytes - ENVELOPE_BYTES;
+    const fromAuthFailures = take(authFailures, MAX_BATCH_SIZE - fromQueue.length);
+    return [...fromQueue, ...fromAuthFailures].map(({ event }) => event);
+  }
+
   // Each call takes its own batches and awaits only its own requests: on Cloudflare Workers, a request must not wait
   // on I/O that another request started. While MAX_IN_FLIGHT batches are being sent, events wait in the queue, which
   // drops its oldest once full, so a Backend API that stops answering cannot grow memory without bound.
@@ -960,9 +990,7 @@ function createReporter(
     while (pending() > 0 && inFlight < MAX_IN_FLIGHT) {
       inFlight++;
       try {
-        const batch = queue.splice(0, MAX_BATCH_SIZE);
-        batch.push(...authFailures.splice(0, MAX_BATCH_SIZE - batch.length));
-        await send(batch);
+        await send(takeBatch());
       } finally {
         inFlight--;
       }
@@ -970,7 +998,7 @@ function createReporter(
     if (pending() > 0) schedule();
   }
 
-  function enqueueAuthFailure(event: McpEvent) {
+  function enqueueAuthFailure(event: QueuedEvent) {
     const enqueuedAt = Date.now();
     if (enqueuedAt - authWindowStart >= AUTH_FAILURE_WINDOW_MS) {
       authWindowStart = enqueuedAt;
@@ -991,19 +1019,32 @@ function createReporter(
 
   const reporter: Reporter = {
     enqueue(event) {
+      const queued = { event, bytes: encoder.encode(JSON.stringify(event)).length + 1 };
+      // Every field is held to a length the Backend API accepts, so no event should get here, but one that would make a
+      // body too large alone is dropped, since the Backend API would refuse its batch whole
+      if (ENVELOPE_BYTES + queued.bytes > MAX_BATCH_BYTES) {
+        warnOnce(
+          'event-too-large',
+          `Clerk warning: ${caller} dropped an MCP event larger than the ${MAX_BATCH_BYTES} bytes a report to Clerk can carry`,
+        );
+        return;
+      }
       if (event.type === 'auth_failure') {
-        enqueueAuthFailure(event);
+        enqueueAuthFailure(queued);
         return;
       }
       if (queue.length >= MAX_QUEUED) {
-        queue.shift();
+        queueBytes -= queue.shift()!.bytes;
         warnOnce(
           'queue-full',
           `Clerk warning: ${caller} dropped the oldest MCP events waiting to be sent, because ${MAX_QUEUED} were already waiting`,
         );
       }
-      queue.push(event);
-      if (queue.length >= MAX_BATCH_SIZE && inFlight < MAX_IN_FLIGHT) {
+      queue.push(queued);
+      queueBytes += queued.bytes;
+      const batchReady =
+        queue.length >= MAX_BATCH_SIZE || ENVELOPE_BYTES + queueBytes >= MAX_BATCH_BYTES;
+      if (batchReady && inFlight < MAX_IN_FLIGHT) {
         void flush();
         return;
       }
