@@ -221,9 +221,8 @@ Each report has:
 - Other requests, each as its own report: each `initialize`, with the client's name and version and the protocol version it asked for and got, or, on protocol revision 2026-07-28, which has no `initialize`, each `server/discover`, with the client and protocol version from its `_meta`; each `tools/list`, `resources/list`, `resources/templates/list`, `prompts/list`, and `tasks/list`, with its item count; each resource read, by the name of the registered resource it matched, and a template's URI template, or by the URI's scheme alone, and never by the URI asked for; and each prompt get, by the prompt's name, with its message count. Resource reads and prompt gets have the same outcome, error code, and times as tool calls, and one for a resource or prompt that isn't registered fails with `not_found`. Prompt arguments and resource contents are never sent. A client on 2026-07-28 that never sends `server/discover`, which the spec leaves optional for clients, is not reported as a connected client, though its other requests are.
 - The Clerk user ID, OAuth client ID, access token ID, and organization ID, for a token Clerk verified. A token `verifyToken` verified sends none of them. A client that uses a [Client ID Metadata Document](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document-03#section-3) has an `https` URL as its client ID, which is sent as is when it has up to 512 printable ASCII characters other than `'`, a host, and a path other than `/`, and no userinfo, fragment, or `.` or `..` path segment (including dots encoded as `%2e`, regardless of case). Any other client ID is sent when it has up to 128 letters, digits, `_`, `.`, `:`, `~`, or `-`.
 - The request's MCP protocol version: the one its `_meta` names on protocol revision 2026-07-28, or the one the same server object negotiated in `initialize`. A server created for each request, as `createMcpHandler` does, never sees that `initialize`, so its reports on earlier revisions have none. An auth failure carries only a version its body's `_meta` names.
-- A hash of the request's MCP session: the first 32 hex digits of the SHA-256 of `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` and the `Mcp-Session-Id` header, so the reports of one session can be grouped. The session ID itself is never sent. A request without that header or key, or with a session ID longer than 256 characters, has none, and neither does an `initialize`, which comes before the session. Auth failures carry it too. No `reporting` option turns it off, not even `identity`.
-- The client's IP address, from `x-real-ip` on Vercel, which sets that header itself. A self-hosted app sends none unless you pass an `ipAddress` function.
-- The client's `User-Agent`, up to 512 characters.
+
+Reports never carry the client's IP address, its `User-Agent`, or its MCP session ID.
 
 Pass an options object instead of `true` to turn fields off, or to choose which tools are reported:
 
@@ -232,10 +231,6 @@ Pass an options object instead of `true` to turn fields off, or to choose which 
 export const mcpAuthOptions = {
   resourceUrl: 'https://mcp.example.com/mcp',
   reporting: {
-    // The entry your own proxy appended, the last one when a single proxy you run sits in front of the app. The
-    // client can send any entries before it, so never take the first.
-    ipAddress: (req) => req.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim(),
-    userAgent: false,
     identity: false,
     tools: (toolName) => toolName !== 'healthcheck',
     serverName: 'acme-production',
@@ -243,8 +238,7 @@ export const mcpAuthOptions = {
 } satisfies McpAuthOptions;
 ```
 
-- `ipAddress` - `true`, the default, sends `x-real-ip` on Vercel. `false` sends none, and a function `(req) => string | undefined` returns the address yourself, from a header your proxy sets. A value that isn't an IP address is not sent.
-- `userAgent` and `identity` - `false` leaves out the `User-Agent`, or the user, OAuth client, access token, and organization IDs. Both default to `true`.
+- `identity` - `false` leaves out the user, OAuth client, access token, and organization IDs. Defaults to `true`.
 - `tools` - `(toolName) => boolean`. A call to a tool it returns `false` for is not reported.
 - `serverName` - The server name to report. Defaults to the name the server was created with, the `serverInfo` you give `createMcpHandler`.
 - `secretKey` - The secret key of the instance the reports belong to. Defaults to `CLERK_SECRET_KEY`.
@@ -253,7 +247,7 @@ export const mcpAuthOptions = {
 
 Unknown keys and invalid values throw a `Clerk error:` when the route module loads. Reports go to the Backend API's `POST /v1/mcp_events` once the response is over, with [`after()`](https://nextjs.org/docs/app/api-reference/functions/after), so a serverless function keeps running until they are sent. Sending them never delays or fails an MCP request: a batch the Backend API refuses, or that can't reach it, is dropped with a one-time `Clerk warning:`. At most 1,000 reports wait to be sent while the Backend API is slow to answer; past that the oldest are dropped, with a one-time `Clerk warning:`. A call without a token, which `publicAccess` lets through, is not reported.
 
-With `reporting` on, `clerkInstrumentHandler` also reports each request it answers with a `401` or `403` challenge or a `421`, so you can see where agents get stuck before their first call. The report has the `reason` (`missing_token`, `malformed_token`, `invalid_token`, `insufficient_scope`, or `misdirected_request`), the HTTP status, the verifier's code for a rejected token, such as `token-invalid` (never its message), and the JSON-RPC method and tool name of the request's first message, read from a copy of a JSON body up to 64 KiB, so the request itself is untouched. The `serverName`, `ipAddress` and `userAgent` options apply to it as they do to tool calls, and a tool `tools` returns `false` for is reported without its name. Only a `403` carries the Clerk user, OAuth client, access token, and organization IDs, of the token Clerk verified that lacked the scopes; a `401` or `421` has none. The `400` to a request without a URL and the server error when a token could not be verified at all are not reported. The answer is sent first and the body read afterwards, so reporting never delays it. Since anyone can cause an auth failure, at most 100 a minute are reported for each secret key, and they wait apart from tool calls, so a burst of them never pushes a tool call out. A burst is gathered and sent in one batch about a second later.
+With `reporting` on, `clerkInstrumentHandler` also reports each request it answers with a `401` or `403` challenge or a `421`, so you can see where agents get stuck before their first call. The report has the `reason` (`missing_token`, `malformed_token`, `invalid_token`, `insufficient_scope`, or `misdirected_request`), the HTTP status, the verifier's code for a rejected token, such as `token-invalid` (never its message), and the JSON-RPC method and tool name of the request's first message, read from a copy of a JSON body up to 64 KiB, so the request itself is untouched. The `serverName` option applies to it as it does to tool calls, and a tool `tools` returns `false` for is reported without its name. Only a `403` carries the Clerk user, OAuth client, access token, and organization IDs, of the token Clerk verified that lacked the scopes; a `401` or `421` has none. The `400` to a request without a URL and the server error when a token could not be verified at all are not reported. The answer is sent first and the body read afterwards, so reporting never delays it. Since anyone can cause an auth failure, at most 100 a minute are reported for each secret key, and they wait apart from tool calls, so a burst of them never pushes a tool call out. A burst is gathered and sent in one batch about a second later.
 
 ### Building an MCP Client
 

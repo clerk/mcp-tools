@@ -16,20 +16,8 @@ import { ERROR_CODE_META_KEY } from './mcp-tool';
  * What `reporting` sends to Clerk for each MCP event, and where. `reporting: true` is the same as `{}`: every field
  * below at its default. A tool call's report has the tool's name, the MCP server's name, whether the call succeeded,
  * the error code of a failed call, how long it took, and when it was made. Tool arguments and results are never sent.
- * @typeParam Req - The framework's request: the Express request, the Hono context, or the Next.js `Request`
  */
-export type ReportingOptions<Req = never> = {
-  /**
-   * Whether to send the IP address of the MCP client. `true`, the default, reads it where the adapter can trust it:
-   * `req.ip` in Express, which follows the app's `trust proxy` setting; `cf-connecting-ip` on Cloudflare Workers and
-   * the socket's address on Node.js in Hono; and `x-real-ip` on Vercel in Next.js. Anywhere else no address is sent,
-   * unless you pass a function that returns one from a source you trust, such as a header your proxy sets.
-   */
-  ipAddress?: boolean | ((request: Req) => string | null | undefined) | undefined;
-  /**
-   * Whether to send the MCP client's `User-Agent`, up to 512 characters. Defaults to `true`.
-   */
-  userAgent?: boolean | undefined;
+export type ReportingOptions = {
   /**
    * Whether to send the Clerk user ID, OAuth client ID, access token ID, and organization ID of a token Clerk
    * verified. Defaults to `true`. Tokens a `verifyToken` function verified never send them.
@@ -61,9 +49,9 @@ export type ReportingOptions<Req = never> = {
 };
 
 /**
- * The `reporting` option every `clerkInstrumentHandler` takes, for the framework's request `Req`.
+ * The `reporting` option every `clerkInstrumentHandler` takes.
  */
-export type ReportingOption<Req> = {
+export type ReportingOption = {
   /**
    * Reports each tool call that `clerkInstrumentHandler` authenticated and a `clerkInstrumentServer` server answered
    * to Clerk, where it shows up in the instance's MCP analytics and audit log, along with that server's `initialize`,
@@ -71,14 +59,12 @@ export type ReportingOption<Req> = {
    * with the defaults of `ReportingOptions`, and an options object turns individual fields off. Off by default. Calls
    * without a token, which `publicAccess` lets through, are not reported.
    */
-  reporting?: boolean | ReportingOptions<Req> | undefined;
+  reporting?: boolean | ReportingOptions | undefined;
 };
 
 export const reportingKey = 'reporting';
 
-export type ToolCallReporting<Req> = {
-  ipAddress: boolean | ((request: Req) => string | null | undefined);
-  userAgent: boolean;
+export type ToolCallReporting = {
   identity: boolean;
   tools: ((toolName: string) => boolean) | undefined;
   serverName: string | undefined;
@@ -88,8 +74,6 @@ export type ToolCallReporting<Req> = {
 };
 
 const reportingKeys: ReadonlySet<string> = new Set<keyof ReportingOptions>([
-  'ipAddress',
-  'userAgent',
   'identity',
   'tools',
   'serverName',
@@ -124,15 +108,7 @@ const ID_PATTERN = /^[A-Za-z0-9_.:~-]{1,128}$/;
 const CLIENT_ID_URL_PATTERN = /^(?=[!-&(-~]{1,512}$)https:\/\/[^/?#@\\]+\/[^#\\]*$/;
 const USER_ID_PATTERN = /^user_\w{27}$/;
 const ORG_ID_PATTERN = /^org_\w{27}$/;
-const MAX_USER_AGENT_LENGTH = 512;
-const MAX_SESSION_ID_LENGTH = 256;
-// The hex digits of a SHA-256 digest a session ID hash keeps, 128 bits
-const SESSION_ID_HASH_LENGTH = 32;
 const MAX_DURATION_MS = 24 * 60 * 60 * 1000;
-const IPV4_PATTERN =
-  /^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])$/;
-const IPV6_PATTERN =
-  /^(([0-9a-fA-F]{1,4}:){7,7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:)|fe80:(:[0-9a-fA-F]{0,4}){0,4}%[0-9a-zA-Z]{1,}|::(ffff(:0{1,4}){0,1}:){0,1}((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])|([0-9a-fA-F]{1,4}:){1,4}:((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9]))$/;
 
 const EVENTS_PATH = '/v1/mcp_events';
 const MAX_BATCH_SIZE = 100;
@@ -164,10 +140,7 @@ type QueuedEvent = { event: McpEvent; bytes: number };
  * @returns The settings with defaults filled in, or `undefined` when reporting is off. It throws a `Clerk error:`
  * naming the first option that is not valid.
  */
-export function resolveReporting<Req>(
-  caller: string,
-  value: unknown,
-): ToolCallReporting<Req> | undefined {
+export function resolveReporting(caller: string, value: unknown): ToolCallReporting | undefined {
   if (value === undefined || value === false) return undefined;
   if (value === true) value = {};
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -179,23 +152,12 @@ export function resolveReporting<Req>(
       `Clerk error: ${caller} reporting has no ${unknownKey} option. It takes any of ${[...reportingKeys].join(', ')}`,
     );
   }
-  const options = value as ReportingOptions<Req>;
+  const options = value as ReportingOptions;
   const fail = (message: string): never => {
     throw new Error(`Clerk error: ${caller} reporting.${message}`);
   };
-  const flag = (name: 'userAgent' | 'identity') => {
-    const option = options[name];
-    if (option !== undefined && typeof option !== 'boolean') fail(`${name} must be a boolean`);
-    return option ?? true;
-  };
-  const { ipAddress, tools, serverName, secretKey, apiUrl, fetch: fetchImpl } = options;
-  if (
-    ipAddress !== undefined &&
-    typeof ipAddress !== 'boolean' &&
-    typeof ipAddress !== 'function'
-  ) {
-    fail('ipAddress must be a boolean or a function that returns the address');
-  }
+  const { identity, tools, serverName, secretKey, apiUrl, fetch: fetchImpl } = options;
+  if (identity !== undefined && typeof identity !== 'boolean') fail('identity must be a boolean');
   if (tools !== undefined && typeof tools !== 'function') {
     fail('tools must be a function that returns whether to report a tool');
   }
@@ -210,9 +172,7 @@ export function resolveReporting<Req>(
   }
   if (fetchImpl !== undefined && typeof fetchImpl !== 'function') fail('fetch must be a function');
   return {
-    ipAddress: ipAddress ?? true,
-    userAgent: flag('userAgent'),
-    identity: flag('identity'),
+    identity: identity ?? true,
     tools,
     serverName,
     secretKey,
@@ -246,10 +206,7 @@ type McpEventBase = {
   client_id?: string;
   oauth_access_token_id?: string;
   org_id?: string;
-  ip_address?: string;
-  user_agent?: string;
   protocol_version?: string;
-  session_id_hash?: string;
 };
 
 type ToolCallEvent = McpEventBase & {
@@ -359,7 +316,7 @@ function validRequestFields(fields: RequestEventFields): RequestEventFields | un
 
 type RequestDetails = Pick<
   McpEventBase,
-  'user_id' | 'client_id' | 'oauth_access_token_id' | 'org_id' | 'ip_address' | 'user_agent'
+  'user_id' | 'client_id' | 'oauth_access_token_id' | 'org_id'
 >;
 
 export type ToolCallOutcome = { status: 'success' | 'error'; errorCode?: string | undefined };
@@ -452,35 +409,20 @@ function thrownErrorCode(error: unknown): string {
  * Creates the request's context and links it to `authInfo`, the object the handler passes to the transport, so that
  * an instrumented server finds it on each message's `extra.authInfo`. A request without auth info has no context.
  */
-export function beginToolCallContext<Req>({
+export function beginToolCallContext({
   caller,
   reporting,
   authInfo,
-  request,
-  defaultIpAddress,
-  userAgent,
-  sessionIdHash,
   env,
 }: {
   caller: string;
-  reporting: ToolCallReporting<Req> | undefined;
+  reporting: ToolCallReporting | undefined;
   authInfo: AuthInfo | undefined;
-  request: Req;
-  defaultIpAddress: () => string | null | undefined;
-  userAgent: () => string | null | undefined;
-  /**
-   * The request's `hashSessionId`, which it awaited before calling this
-   */
-  sessionIdHash: string | undefined;
   env: { secretKey: string | undefined; apiUrl: string | undefined };
 }): ToolCallContext | undefined {
   if (!authInfo) return undefined;
   const reporter = reporting && reporterFor(caller, reporting, env);
-  const details = reporter &&
-    reporting && {
-      ...requestDetails(caller, reporting, authInfo, request, defaultIpAddress, userAgent),
-      ...(sessionIdHash !== undefined && { session_id_hash: sessionIdHash }),
-    };
+  const details = reporter && reporting && requestDetails(reporting, authInfo);
   const handlers = new Map<string, HandlerRecord>();
   const takeHandler = (requestKey: string | undefined) => {
     if (requestKey === undefined) return undefined;
@@ -603,28 +545,17 @@ export type AuthFailureAnswer = {
  * `undefined` when another request is already sending them, so a burst of refused requests sends one batch. The
  * whole result is `undefined` when nothing was reported.
  */
-export async function reportAuthFailure<Req>({
+export async function reportAuthFailure({
   caller,
   reporting,
   answer,
   body: bodyOrPromise,
-  request,
-  defaultIpAddress,
-  userAgent,
-  sessionIdHash: sessionIdHashOrPromise,
   env,
 }: {
   caller: string;
-  reporting: ToolCallReporting<Req> | undefined;
+  reporting: ToolCallReporting | undefined;
   answer: AuthFailureAnswer;
   body: unknown;
-  request: Req;
-  defaultIpAddress: () => string | null | undefined;
-  userAgent: () => string | null | undefined;
-  /**
-   * The request's `hashSessionId`, awaited here so that the answer never waits for it
-   */
-  sessionIdHash: Promise<string | undefined> | undefined;
   env: { secretKey: string | undefined; apiUrl: string | undefined };
 }): Promise<(() => Promise<void> | undefined) | undefined> {
   if (!reporting) return undefined;
@@ -637,7 +568,6 @@ export async function reportAuthFailure<Req>({
     try {
       body = await bodyOrPromise;
     } catch {}
-    const sessionIdHash = await sessionIdHashOrPromise;
     const first = (Array.isArray(body) ? body[0] : body) as
       | { method?: unknown; params?: { name?: unknown; _meta?: Record<string, unknown> } | null }
       | null
@@ -660,15 +590,7 @@ export async function reportAuthFailure<Req>({
       ...(toolName !== undefined &&
         isReportedTool(caller, reporting, toolName) && { tool_name: toolName }),
       ...protocolVersionField(first?.params?._meta?.[PROTOCOL_VERSION_META_KEY]),
-      ...requestDetails(
-        caller,
-        reporting,
-        status === 403 ? authInfo : undefined,
-        request,
-        defaultIpAddress,
-        userAgent,
-      ),
-      ...(sessionIdHash !== undefined && { session_id_hash: sessionIdHash }),
+      ...requestDetails(reporting, status === 403 ? authInfo : undefined),
     });
     return () => reporter.drainAuthFailures();
   } catch {
@@ -678,7 +600,7 @@ export async function reportAuthFailure<Req>({
 
 // Whether `reporting.tools` lets a tool's name be reported in an auth failure. A name the Backend API would refuse
 // never is.
-function isReportedTool<Req>(caller: string, reporting: ToolCallReporting<Req>, toolName: string) {
+function isReportedTool(caller: string, reporting: ToolCallReporting, toolName: string) {
   return (
     TOOL_NAME_PATTERN.test(toolName) &&
     toolsAllow(
@@ -693,9 +615,9 @@ function isReportedTool<Req>(caller: string, reporting: ToolCallReporting<Req>, 
 
 // Whether `reporting.tools` lets a tool be reported. One that throws does not, with a one-time warning of what was
 // left out, kept apart for tool calls and auth failures so that neither warning hides the other.
-function toolsAllow<Req>(
+function toolsAllow(
   caller: string,
-  reporting: ToolCallReporting<Req>,
+  reporting: ToolCallReporting,
   toolName: string,
   kind: 'tool-call' | 'auth-failure',
   leftOut: string,
@@ -713,7 +635,7 @@ function toolsAllow<Req>(
 }
 
 // The `server_name` of a report: the `serverName` option, or else the name the server was created with
-function serverNameField<Req>(reporting: ToolCallReporting<Req>, serverName: string | undefined) {
+function serverNameField(reporting: ToolCallReporting, serverName: string | undefined) {
   const name = reporting.serverName ?? serverName;
   return name !== undefined && SERVER_NAME_PATTERN.test(name) ? { server_name: name } : {};
 }
@@ -752,33 +674,6 @@ export function warnOutsideInstrumentHandler() {
   );
 }
 
-/**
- * The hash a request's MCP session is reported by: the first 128 bits, in lowercase hex, of the SHA-256 of the
- * instance's publishable key and the `Mcp-Session-Id` header, so that events of one session can be grouped without
- * the session ID ever leaving the server. It uses Web Crypto, which Node.js, Workers and Next.js all have.
- * @returns `undefined`, without awaiting anything, when there is no publishable key, or no session ID of 1 to 256
- * characters. Otherwise a promise of the hash, or of `undefined` when it cannot be computed. It never rejects.
- */
-export function hashSessionId(
-  publishableKey: string | undefined,
-  sessionId: string | null | undefined,
-): Promise<string | undefined> | undefined {
-  if (!publishableKey || !sessionId || sessionId.length > MAX_SESSION_ID_LENGTH) return undefined;
-  return (async () => {
-    try {
-      const digest = await globalThis.crypto.subtle.digest(
-        'SHA-256',
-        new TextEncoder().encode(`${publishableKey}:${sessionId}`),
-      );
-      return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0'))
-        .join('')
-        .slice(0, SESSION_ID_HASH_LENGTH);
-    } catch {
-      return undefined;
-    }
-  })();
-}
-
 function isReportableClientId(clientId: string): boolean {
   if (ID_PATTERN.test(clientId)) return true;
   if (!CLIENT_ID_URL_PATTERN.test(clientId)) return false;
@@ -798,13 +693,9 @@ function isReportableClientId(clientId: string): boolean {
   }
 }
 
-function requestDetails<Req>(
-  caller: string,
-  reporting: ToolCallReporting<Req>,
+function requestDetails(
+  reporting: ToolCallReporting,
   authInfo: AuthInfo | undefined,
-  request: Req,
-  defaultIpAddress: () => string | null | undefined,
-  userAgent: () => string | null | undefined,
 ): RequestDetails {
   const details: RequestDetails = {};
   if (
@@ -826,39 +717,7 @@ function requestDetails<Req>(
       details.org_id = auth.orgId;
     }
   }
-  if (reporting.ipAddress) {
-    let address: string | null | undefined;
-    try {
-      address =
-        typeof reporting.ipAddress === 'function'
-          ? reporting.ipAddress(request)
-          : defaultIpAddress();
-    } catch (error) {
-      warnOnce(
-        'ip-address-threw',
-        `Clerk warning: ${caller} reporting.ipAddress threw ${safeErrorName(error)}, so no IP address was reported`,
-      );
-    }
-    const ipAddress = normalizeIpAddress(address);
-    if (ipAddress) details.ip_address = ipAddress;
-  }
-  if (reporting.userAgent) {
-    const agent = userAgent()?.trim();
-    if (agent) details.user_agent = agent.slice(0, MAX_USER_AGENT_LENGTH);
-  }
   return details;
-}
-
-/**
- * The address in the form the Backend API accepts: an IPv4-mapped IPv6 address, which Node.js reports for IPv4
- * clients of a dual-stack socket, as its IPv4 address. Anything else that is not an IP address is `undefined`.
- */
-export function normalizeIpAddress(address: unknown): string | undefined {
-  if (typeof address !== 'string') return undefined;
-  const trimmed = address.trim();
-  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(trimmed)?.[1];
-  const candidate = mapped ?? trimmed;
-  return IPV4_PATTERN.test(candidate) || IPV6_PATTERN.test(candidate) ? candidate : undefined;
 }
 
 type Reporter = {
@@ -874,9 +733,9 @@ type Reporter = {
 
 const reporters = new Map<typeof fetch | undefined, Map<string, Reporter>>();
 
-function reporterFor<Req>(
+function reporterFor(
   caller: string,
-  reporting: ToolCallReporting<Req>,
+  reporting: ToolCallReporting,
   env: { secretKey: string | undefined; apiUrl: string | undefined },
 ): Reporter | undefined {
   const secretKey = reporting.secretKey ?? env.secretKey;

@@ -28,7 +28,6 @@ import {
   AUTH_FAILURE_BODY_LIMIT,
   beginToolCallContext,
   checkToolCallContext,
-  hashSessionId,
   onResponseEnd,
   reportAuthFailure,
   reportingKey,
@@ -254,7 +253,7 @@ type McpAuthFailureOption = {
  */
 export type McpAuthOptions = McpAuthFailureOption &
   MiddlewareAuthOptions<Request> &
-  ReportingOption<Request>;
+  ReportingOption;
 
 /**
  * What `clerkInstrumentHandler` serves: the route handler `createMcpHandler` from `mcp-handler` returns, which reads
@@ -481,7 +480,7 @@ export function clerkInstrumentHandler(
   );
   const { reporting: reportingOption, ...authOptions } = options;
   assertMcpAuthOptions('clerkInstrumentHandler', authOptions, new Set(['onAuthFailure']));
-  const reporting = resolveReporting<Request>('clerkInstrumentHandler', reportingOption);
+  const reporting = resolveReporting('clerkInstrumentHandler', reportingOption);
   const authenticate = nextAuthenticator(
     'clerkInstrumentHandler from @clerk/mcp-tools/next',
     'clerkInstrumentHandler',
@@ -495,13 +494,6 @@ export function clerkInstrumentHandler(
           // `readJsonBody` takes its copy now, before the answer, and reads it afterwards, so the request is untouched
           // and the answer never waits for the body
           body: readJsonBody(req, undefined, AUTH_FAILURE_BODY_LIMIT),
-          request: req,
-          defaultIpAddress: () => (process.env.VERCEL ? req.headers.get('x-real-ip') : undefined),
-          userAgent: () => req.headers.get('user-agent'),
-          sessionIdHash: hashSessionId(
-            process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY,
-            req.headers.get('mcp-session-id'),
-          ),
           env: { secretKey: process.env.CLERK_SECRET_KEY, apiUrl: process.env.CLERK_API_URL },
         })
           .then((send) => send?.())
@@ -516,21 +508,10 @@ export function clerkInstrumentHandler(
     if (authenticated instanceof Response) return authenticated;
     const { authInfo } = authenticated;
 
-    const hashing =
-      reporting &&
-      hashSessionId(
-        process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY,
-        req.headers.get('mcp-session-id'),
-      );
     const context = beginToolCallContext({
       caller: 'clerkInstrumentHandler',
       reporting,
       authInfo,
-      request: req,
-      // Vercel sets `x-real-ip` itself, replacing any value the client sent
-      defaultIpAddress: () => (process.env.VERCEL ? req.headers.get('x-real-ip') : undefined),
-      userAgent: () => req.headers.get('user-agent'),
-      sessionIdHash: hashing && (await hashing),
       env: { secretKey: process.env.CLERK_SECRET_KEY, apiUrl: process.env.CLERK_API_URL },
     });
 
