@@ -152,6 +152,10 @@ const PINNED: Record<string, Surface> = {
     ['clerkInstrumentHandler', 'createClerkMcpWorker'],
     [
       'ClerkEnv',
+      'ClerkMcpEventBus',
+      'ClerkMcpHandlerOptions',
+      'ClerkMcpNotifier',
+      'ClerkMcpServerEvent',
       'ClerkMcpServerFactory',
       'ClerkMcpWorker',
       'ClerkMcpWorkerOptions',
