@@ -541,9 +541,9 @@ export type AuthFailureAnswer = {
  * just as fast.
  * @param body - The parsed JSON body, or a promise of it from a copy of the request that the adapter started reading
  * before it answered, up to `AUTH_FAILURE_BODY_LIMIT` bytes
- * @returns A function that sends the waiting auth failures, for the adapter to keep the runtime alive with. It returns
- * `undefined` when another request is already sending them, so a burst of refused requests sends one batch. The
- * whole result is `undefined` when nothing was reported.
+ * @returns A function that sends the waiting auth failures, for the adapter to keep the runtime alive with, after the
+ * `gatherMs` of `Reporter.drainAuthFailures`. It returns `undefined` when another request is already sending them,
+ * so a burst of refused requests sends few batches. The whole result is `undefined` when nothing was reported.
  */
 export async function reportAuthFailure({
   caller,
@@ -557,7 +557,7 @@ export async function reportAuthFailure({
   answer: AuthFailureAnswer;
   body: unknown;
   env: { secretKey: string | undefined; apiUrl: string | undefined };
-}): Promise<(() => Promise<void> | undefined) | undefined> {
+}): Promise<((gatherMs?: number) => Promise<void> | undefined) | undefined> {
   if (!reporting) return undefined;
   try {
     const reporter = reporterFor(caller, reporting, env);
@@ -592,7 +592,7 @@ export async function reportAuthFailure({
       ...protocolVersionField(first?.params?._meta?.[PROTOCOL_VERSION_META_KEY]),
       ...requestDetails(reporting, status === 403 ? authInfo : undefined),
     });
-    return () => reporter.drainAuthFailures();
+    return (gatherMs) => reporter.drainAuthFailures(gatherMs);
   } catch {
     return undefined;
   }
@@ -726,8 +726,10 @@ type Reporter = {
   /**
    * Sends the waiting auth failures after a short wait that gathers a burst into one batch, or returns `undefined`
    * when a call before it is already doing so.
+   * @param gatherMs - How long to wait first, `FLUSH_DELAY_MS` by default. With `0` it sends at once, and the auth
+   * failures that arrive while it sends go out together in its next batch.
    */
-  drainAuthFailures(): Promise<void> | undefined;
+  drainAuthFailures(gatherMs?: number): Promise<void> | undefined;
   pending(): number;
 };
 
@@ -913,11 +915,11 @@ export function createReporter(
     // Workers its `waitUntil` keeps the timer and the requests alive, and no request waits on another's I/O. It stops
     // draining in the same step as its last look at the queue, so an auth failure that arrives after it starts a drain
     // of its own, and never waits for a timer that may not run.
-    drainAuthFailures() {
+    drainAuthFailures(gatherMs = FLUSH_DELAY_MS) {
       if (draining) return undefined;
       draining = (async () => {
         try {
-          await new Promise((resolve) => setTimeout(resolve, FLUSH_DELAY_MS));
+          await new Promise((resolve) => setTimeout(resolve, gatherMs));
           while (authFailures.length > 0 && inFlight < MAX_IN_FLIGHT) await flush();
         } finally {
           draining = undefined;
