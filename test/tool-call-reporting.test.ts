@@ -1877,6 +1877,9 @@ describe('tool call reports', () => {
   test.each([
     [401, '. Check the secret key'],
     [403, '. MCP analytics may not be enabled for this instance'],
+    [413, ''],
+    [429, ''],
+    [500, ''],
   ])('warn once when the Backend API refuses them with %i', async (status, hint) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const sink = reportSink(status);
@@ -1905,6 +1908,51 @@ describe('tool call reports', () => {
       ],
     ]);
   });
+
+  test.each([
+    ['a network error', new TypeError('fetch failed'), 'TypeError'],
+    [
+      'the request timing out',
+      new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
+      'TimeoutError',
+    ],
+  ])(
+    'warn once, by the name of the error alone, when sending them fails with %s, and keep sending later ones',
+    async (_, error, name) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const sink = reportSink();
+      let failing = true;
+      const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+        expect(init?.signal).toBeInstanceOf(AbortSignal);
+        if (failing) throw error;
+        return sink.fetch(input, init);
+      });
+      const context = beginToolCallContext({
+        caller: 'clerkInstrumentHandler',
+        reporting: resolveReporting('clerkInstrumentHandler', { fetch, secretKey: SECRET_KEY }),
+        authInfo: { token: 'token', clientId: 'client', scopes: [] },
+        request: undefined,
+        defaultIpAddress: () => undefined,
+        userAgent: () => undefined,
+        sessionIdHash: undefined,
+        env: { secretKey: undefined, apiUrl: undefined },
+      })!;
+
+      for (let i = 0; i < 2; i++) {
+        context.startToolCall('ping', undefined)!({ status: 'success' });
+        await expect(context.flush()).resolves.toBeUndefined();
+      }
+      failing = false;
+      context.startToolCall('pong', undefined)!({ status: 'success' });
+      await context.flush();
+
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(sink.calls().map((call) => call.tool_name)).toEqual(['pong']);
+      expect(warn.mock.calls).toEqual([
+        [`Clerk warning: clerkInstrumentHandler could not report 1 MCP events to Clerk: ${name}`],
+      ]);
+    },
+  );
 
   test('warn once when the Backend API accepts fewer events than were sent', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
