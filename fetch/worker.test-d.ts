@@ -4,10 +4,31 @@ import {
   type CreateMcpHandlerOptions,
   type McpHttpHandler,
   InMemoryServerEventBus,
+  McpServer,
 } from '@modelcontextprotocol/server';
 import { describe, expectTypeOf, test } from 'vitest';
 
-import type { ClerkMcpEventBus, ClerkMcpHandlerOptions, ClerkMcpNotifier } from './index';
+import type {
+  ClerkMcpEventBus,
+  ClerkMcpHandlerOptions,
+  ClerkMcpNotifier,
+  ClerkMcpServerFactory,
+} from './index';
+
+describe('createClerkMcpWorker server factory types', () => {
+  test('return an McpServer, or a promise of one', () => {
+    expectTypeOf(
+      () => new McpServer({ name: 'acme', version: '1.0.0' }),
+    ).toExtend<ClerkMcpServerFactory>();
+    expectTypeOf(
+      async () => new McpServer({ name: 'acme', version: '1.0.0' }),
+    ).toExtend<ClerkMcpServerFactory>();
+  });
+
+  test('reject a value that is not a server', () => {
+    expectTypeOf(() => ({ name: 'acme' })).not.toExtend<ClerkMcpServerFactory>();
+  });
+});
 
 describe('createClerkMcpWorker handlerOptions types', () => {
   test('take the options of createMcpHandler', () => {
