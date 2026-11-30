@@ -2570,3 +2570,86 @@ describe.each<AuthFailureAdapter>(['hono', 'express', 'next'])(
     );
   },
 );
+
+describe('cancelled tool calls', () => {
+  // A transport the test drives by hand, as a stateful session's transport is: one for many requests
+  function handTransport() {
+    const sent: { id?: unknown; result?: unknown; error?: unknown }[] = [];
+    const transport = {
+      sent,
+      onmessage: undefined as ((message: unknown, extra?: unknown) => void) | undefined,
+      onclose: undefined as (() => void) | undefined,
+      start: async () => {},
+      send: async (message: unknown) => void sent.push(message as (typeof sent)[number]),
+      close: async () => transport.onclose?.(),
+    };
+    return transport;
+  }
+
+  async function session(sink: ReturnType<typeof reportSink>) {
+    const server = new McpServer({ name: 'acme-mcp', version: '1.0.0' });
+    clerkInstrumentServer(server);
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => (started = resolve));
+    server.registerTool('slow', {}, async (extra) => {
+      started();
+      await new Promise((resolve) => extra.signal.addEventListener('abort', resolve));
+      return { content: [] };
+    });
+    server.registerTool('ping', {}, async () => ({ content: [] }));
+    const transport = handTransport();
+    await server.connect(transport as never);
+    const authInfo = { token: 'token', clientId: 'client', scopes: [] };
+    const context = beginToolCallContext({
+      caller: 'clerkInstrumentHandler',
+      reporting: resolveReporting('clerkInstrumentHandler', {
+        fetch: sink.fetch,
+        secretKey: SECRET_KEY,
+      }),
+      authInfo,
+      request: undefined,
+      defaultIpAddress: () => undefined,
+      userAgent: () => undefined,
+      sessionIdHash: undefined,
+      env: { secretKey: undefined, apiUrl: undefined },
+    })!;
+    const deliver = (message: object) =>
+      transport.onmessage!({ jsonrpc: '2.0', ...message }, { authInfo });
+    return { transport, context, deliver, running };
+  }
+
+  test('report a call the client cancels as an error with the code cancelled', async () => {
+    const sink = reportSink();
+    const { transport, context, deliver, running } = await session(sink);
+
+    deliver({ id: 7, method: 'tools/call', params: { name: 'slow', arguments: {} } });
+    await running;
+    deliver({ method: 'notifications/cancelled', params: { requestId: 7, reason: 'user' } });
+    deliver({ id: 8, method: 'tools/call', params: { name: 'ping', arguments: {} } });
+    await vi.waitFor(() => expect(transport.sent.map((message) => message.id)).toContain(8));
+    await context.flush();
+
+    expect(
+      sink.calls().map(({ tool_name, status, error_code }) => ({ tool_name, status, error_code })),
+    ).toEqual([
+      { tool_name: 'slow', status: 'error', error_code: 'cancelled' },
+      { tool_name: 'ping', status: 'success', error_code: undefined },
+    ]);
+    expectGoldenShape(sink.bodies);
+  });
+
+  test('let go of a call still waiting when the transport closes, so a late response reports nothing', async () => {
+    const sink = reportSink();
+    const { transport, context, deliver, running } = await session(sink);
+
+    deliver({ id: 7, method: 'tools/call', params: { name: 'slow', arguments: {} } });
+    await running;
+    const onclose = transport.onclose!;
+    onclose();
+    // A response that still arrives finds nothing waiting for it
+    await transport.send({ jsonrpc: '2.0', id: 7, result: { content: [] } });
+    await context.flush();
+
+    expect(sink.calls()).toEqual([]);
+  });
+});
