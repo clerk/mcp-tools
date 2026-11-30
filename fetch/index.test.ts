@@ -845,6 +845,77 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
     }
   });
 
+  describe('the authorization server metadata route', () => {
+    const AUTHORIZATION_SERVER_METADATA_URL =
+      'https://mcp.example.com/.well-known/oauth-authorization-server';
+    const clerkMetadata = {
+      issuer: 'https://clerk.example.com',
+      authorization_endpoint: 'https://clerk.example.com/oauth/authorize',
+    };
+
+    test("serves the Clerk instance's metadata without the auth check", async () => {
+      const fapi = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async () => Response.json(clerkMetadata));
+      const server = vi.fn(greetingServer);
+      const worker = createClerkMcpWorker({ resourceUrl, server });
+
+      const res = await worker.fetch(
+        new Request(AUTHORIZATION_SERVER_METADATA_URL),
+        workerEnv,
+        ctx,
+      );
+
+      expect(res.status).toBe(200);
+      expect(res.headers.get('access-control-allow-origin')).toBe('*');
+      expect(await res.json()).toEqual(clerkMetadata);
+      expect(String(fapi.mock.calls[0]?.[0])).toBe(
+        'https://clerk.example.com/.well-known/oauth-authorization-server',
+      );
+      expect(server).not.toHaveBeenCalled();
+    });
+
+    test('answers a preflight and a 405 as the protected resource metadata route does', async () => {
+      const fapi = vi.spyOn(globalThis, 'fetch');
+      const worker = createClerkMcpWorker({ resourceUrl, server: greetingServer });
+
+      const preflight = await worker.fetch(
+        new Request(AUTHORIZATION_SERVER_METADATA_URL, { method: 'OPTIONS' }),
+        workerEnv,
+        ctx,
+      );
+      const post = await worker.fetch(
+        new Request(AUTHORIZATION_SERVER_METADATA_URL, { method: 'POST' }),
+        workerEnv,
+        ctx,
+      );
+
+      expect(preflight.status).toBe(200);
+      expect(preflight.headers.get('access-control-allow-methods')).toBe('GET, OPTIONS');
+      expect(post.status).toBe(405);
+      expect(post.headers.get('allow')).toBe('GET, HEAD, OPTIONS');
+      expect(post.headers.get('cache-control')).toBe('no-store');
+      expect(fapi).not.toHaveBeenCalled();
+    });
+
+    test('answers a 502 when the Frontend API fails', async () => {
+      vi.spyOn(globalThis, 'fetch').mockImplementation(
+        async () => new Response('down', { status: 503 }),
+      );
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const worker = createClerkMcpWorker({ resourceUrl, server: greetingServer });
+
+      const res = await worker.fetch(
+        new Request(AUTHORIZATION_SERVER_METADATA_URL),
+        workerEnv,
+        ctx,
+      );
+
+      expect(res.status).toBe(502);
+      expect(await res.json()).toEqual({ error: 'server_error' });
+    });
+  });
+
   test('passes handlerOptions to createMcpHandler', async () => {
     const call = () =>
       modernRequest(accessToken(), 'tools/call', { name: 'whoami', arguments: {} });
