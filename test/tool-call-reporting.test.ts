@@ -2799,100 +2799,140 @@ describe.each<'hono' | 'next' | 'fetch'>(['hono', 'next', 'fetch'])(
   },
 );
 
-describe('auth failure reports from clerkInstrumentHandler on hono, as Cloudflare Workers runs it', () => {
-  const TOOL_CALL = JSON.stringify({
-    jsonrpc: '2.0',
-    id: 1,
-    method: 'tools/call',
-    params: { name: 'ping' },
-  });
+// Each entry that can serve a Cloudflare Worker, refusing every token and reporting the refusals
+const workersAuthFailureApps: [
+  string,
+  (sink: ReturnType<typeof reportSink>) => {
+    fetch: (input: string | URL, init?: RequestInit) => Promise<Response>;
+    settled: () => Promise<unknown>;
+  },
+][] = [
+  [
+    'clerkInstrumentHandler on hono',
+    (sink) =>
+      honoApp(sdkV2Handler(), {
+        clerkClient: rejectingClerkClient,
+        reporting: { fetch: sink.fetch, secretKey: SECRET_KEY },
+      } as Partial<honoAdapter.McpAuthOptions>),
+  ],
+  [
+    'clerkInstrumentHandler from the fetch entry',
+    (sink) =>
+      workerApp(
+        sdkV2Handler(),
+        { clerkClient: rejectingClerkClient, reporting: { fetch: sink.fetch } },
+        { CLERK_SECRET_KEY: SECRET_KEY },
+      ),
+  ],
+  [
+    'createClerkMcpWorker from the fetch entry',
+    (sink) =>
+      workerHarness(
+        fetchEntry.createClerkMcpWorker({
+          resourceUrl: RESOURCE_URL,
+          clerkClient: rejectingClerkClient,
+          reporting: { fetch: sink.fetch },
+          server: () => {
+            const server = new McpServerV2({ name: 'acme-mcp', version: '1.0.0' });
+            registerTools(server);
+            return server;
+          },
+        } as Parameters<typeof fetchEntry.createClerkMcpWorker>[0]).fetch,
+        { CLERK_SECRET_KEY: SECRET_KEY },
+      ),
+  ],
+];
 
-  // A body that arrives a little after the headers and, as on Workers, can no longer be read once the response
-  // has been sent
-  function workersRequest(contentLength: string | undefined, arrives = true) {
-    let controller!: ReadableStreamDefaultController<Uint8Array>;
-    const body = new ReadableStream<Uint8Array>({ start: (c) => void (controller = c) });
-    if (arrives) {
-      setTimeout(() => {
+describe.each(workersAuthFailureApps)(
+  'auth failure reports from %s, as Cloudflare Workers runs it',
+  (_, app) => {
+    const TOOL_CALL = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'ping' },
+    });
+
+    // A body that arrives a little after the headers and, as on Workers, can no longer be read once the response
+    // has been sent
+    function workersRequest(contentLength: string | undefined, arrives = true) {
+      let controller!: ReadableStreamDefaultController<Uint8Array>;
+      const body = new ReadableStream<Uint8Array>({ start: (c) => void (controller = c) });
+      if (arrives) {
+        setTimeout(() => {
+          try {
+            controller.enqueue(new TextEncoder().encode(TOOL_CALL));
+            controller.close();
+          } catch {}
+        }, 20);
+      }
+      const init = authFailureInit(`Bearer ${REJECTED_TOKEN}`);
+      const headers = new Headers(init.headers);
+      if (contentLength !== undefined) headers.set('content-length', contentLength);
+      const responded = () => {
         try {
-          controller.enqueue(new TextEncoder().encode(TOOL_CALL));
-          controller.close();
+          controller.error(
+            new TypeError("Can't read from request stream after response has been sent."),
+          );
         } catch {}
-      }, 20);
+      };
+      return { init: { ...init, headers, body, duplex: 'half' } as RequestInit, responded };
     }
-    const init = authFailureInit(`Bearer ${REJECTED_TOKEN}`);
-    const headers = new Headers(init.headers);
-    if (contentLength !== undefined) headers.set('content-length', contentLength);
-    const responded = () => {
-      try {
-        controller.error(
-          new TypeError("Can't read from request stream after response has been sent."),
-        );
-      } catch {}
-    };
-    return { init: { ...init, headers, body, duplex: 'half' } as RequestInit, responded };
-  }
 
-  function app(sink: ReturnType<typeof reportSink>) {
-    return honoApp(sdkV2Handler(), {
-      clerkClient: rejectingClerkClient,
-      reporting: { fetch: sink.fetch, secretKey: SECRET_KEY },
-    } as Partial<honoAdapter.McpAuthOptions>);
-  }
+    test('read a small body before the answer, so the report keeps the method and tool name', async () => {
+      const sink = reportSink();
+      const served = app(sink);
+      const { init, responded } = workersRequest(String(TOOL_CALL.length));
 
-  test('read a small body before the answer, so the report keeps the method and tool name', async () => {
-    const sink = reportSink();
-    const served = app(sink);
-    const { init, responded } = workersRequest(String(TOOL_CALL.length));
+      const response = await served.fetch(RESOURCE_URL, init);
+      responded();
+      expect(response.status).toBe(401);
+      await served.settled();
 
-    const response = await served.fetch(RESOURCE_URL, init);
-    responded();
-    expect(response.status).toBe(401);
-    await served.settled();
+      expect(sink.events()).toEqual([
+        expect.objectContaining({
+          reason: 'invalid_token',
+          method: 'tools/call',
+          tool_name: 'ping',
+        }),
+      ]);
+    });
 
-    expect(sink.events()).toEqual([
-      expect.objectContaining({
-        reason: 'invalid_token',
-        method: 'tools/call',
-        tool_name: 'ping',
-      }),
-    ]);
-  });
+    test('answer a small body that never arrives within a bounded wait, reporting it without the method', async () => {
+      const sink = reportSink();
+      const served = app(sink);
+      const { init, responded } = workersRequest('1024', false);
 
-  test('answer a small body that never arrives within a bounded wait, reporting it without the method', async () => {
-    const sink = reportSink();
-    const served = app(sink);
-    const { init, responded } = workersRequest('1024', false);
+      const startedAt = Date.now();
+      const response = await served.fetch(RESOURCE_URL, init);
+      responded();
+      expect(response.status).toBe(401);
+      expect(Date.now() - startedAt).toBeLessThan(2000);
+      await served.settled();
 
-    const startedAt = Date.now();
-    const response = await served.fetch(RESOURCE_URL, init);
-    responded();
-    expect(response.status).toBe(401);
-    expect(Date.now() - startedAt).toBeLessThan(2000);
-    await served.settled();
+      expect(sink.events()).toHaveLength(1);
+      expect(sink.events()[0]).toMatchObject({ reason: 'invalid_token' });
+      expect(sink.events()[0]).not.toHaveProperty('method');
+    });
 
-    expect(sink.events()).toHaveLength(1);
-    expect(sink.events()[0]).toMatchObject({ reason: 'invalid_token' });
-    expect(sink.events()[0]).not.toHaveProperty('method');
-  });
+    test.each([
+      ['no Content-Length', undefined],
+      ['a Content-Length over 64 KiB', String(64 * 1024 + 1)],
+    ])('answer a body with %s without waiting for it', async (_, contentLength) => {
+      const sink = reportSink();
+      const served = app(sink);
+      const { init, responded } = workersRequest(contentLength, false);
 
-  test.each([
-    ['no Content-Length', undefined],
-    ['a Content-Length over 64 KiB', String(64 * 1024 + 1)],
-  ])('answer a body with %s without waiting for it', async (_, contentLength) => {
-    const sink = reportSink();
-    const served = app(sink);
-    const { init, responded } = workersRequest(contentLength, false);
+      const response = await served.fetch(RESOURCE_URL, init);
+      responded();
+      expect(response.status).toBe(401);
+      await served.settled();
 
-    const response = await served.fetch(RESOURCE_URL, init);
-    responded();
-    expect(response.status).toBe(401);
-    await served.settled();
-
-    expect(sink.events()).toHaveLength(1);
-    expect(sink.events()[0]).not.toHaveProperty('method');
-  });
-});
+      expect(sink.events()).toHaveLength(1);
+      expect(sink.events()[0]).not.toHaveProperty('method');
+    });
+  },
+);
 
 const PUBLISHABLE_KEY_NAMES: Record<AuthFailureAdapter, string> = {
   hono: 'CLERK_PUBLISHABLE_KEY',

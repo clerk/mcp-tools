@@ -24,6 +24,7 @@ import {
   hashSessionId,
   reportAuthFailure,
   resolveReporting,
+  untilSmallBodyRead,
 } from '../tool-call-reporting';
 
 // This module must stay free of any MCP SDK import (`sdk-free-entries.test.ts` checks it), so a Worker that serves MCP
@@ -203,21 +204,22 @@ export function fetchInstrumentHandler<Env, Ctx>(
     'a client built from CLERK_SECRET_KEY and CLERK_PUBLISHABLE_KEY in the Worker env',
   );
 
-  // Reports a 401, 403 or 421, reading a copy of the body after the answer, and keeps the Worker alive until it is sent
+  // Reports a 401, 403 or 421 and keeps the Worker alive until it is sent. Returns the wait for a small body, for the
+  // answer to await, as Workers refuse to read a body after the answer
   const reportFailure = (
     fetchRequest: McpFetchRequest<Env, Ctx>,
     keys: ClerkEnv,
     answer: { failure: McpAuthFailure; status: number; authInfo: AuthInfo | undefined },
   ) => {
-    if (!reporting) return;
+    if (!reporting) return undefined;
     const { request, ctx } = fetchRequest;
+    // `readJsonBody` takes its copy now, before the answer, so the request is untouched
+    const body = readJsonBody(request, undefined, AUTH_FAILURE_BODY_LIMIT);
     const report = reportAuthFailure({
       caller: reportingCaller,
       reporting,
       answer,
-      // `readJsonBody` takes its copy now, before the answer, and reads it afterwards, so the request is untouched and
-      // the answer never waits for the body
-      body: readJsonBody(request, undefined, AUTH_FAILURE_BODY_LIMIT),
+      body,
       request: fetchRequest,
       ...reportFields(request, keys),
       sessionIdHash: hashSessionId(
@@ -228,6 +230,7 @@ export function fetchInstrumentHandler<Env, Ctx>(
       .then((send) => send?.())
       .catch(() => undefined);
     waitUntil(ctx, report);
+    return untilSmallBodyRead(request.headers.get('content-length'), body);
   };
 
   const isMetadataRequest = metadataRoute(authOptions.resourceUrl);
@@ -259,13 +262,15 @@ export function fetchInstrumentHandler<Env, Ctx>(
             () => {},
           );
         } catch {}
+        let bodyRead: Promise<void> | undefined;
         try {
-          reportFailure(fetchRequest, keys, {
+          bodyRead = reportFailure(fetchRequest, keys, {
             failure: result.failure,
             status: result.status,
             authInfo: result.authInfo,
           });
         } catch {}
+        if (bodyRead) await bodyRead;
       }
       return Response.json(result.body, result);
     }
