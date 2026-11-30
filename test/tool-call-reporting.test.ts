@@ -410,6 +410,29 @@ function toolCallInit(name: string): RequestInit {
 }
 
 describe('clerkInstrumentHandler from @clerk/mcp-tools/express', () => {
+  test('sends the reports as the response ends, without waiting for the batching timer', async () => {
+    const sink = reportSink();
+    const app = express();
+    app.use(express.json());
+    app.all(
+      '/mcp',
+      expressAdapter.clerkInstrumentHandler(sdkV2Handler(), {
+        resourceUrl: RESOURCE_URL,
+        clerkClient,
+        reporting: { fetch: sink.fetch, secretKey: SECRET_KEY },
+      }),
+    );
+
+    await withListening(app, async (baseUrl) => {
+      const response = await fetch(`${baseUrl}/mcp`, toolCallInit('ping'));
+      expect(response.status).toBe(200);
+      await response.text();
+      // Well before the one-second timer would send them
+      await vi.waitFor(() => expect(sink.calls()).toHaveLength(1), { timeout: 300 });
+    });
+    expect(sink.calls()[0]).toMatchObject({ tool_name: 'ping', status: 'success' });
+  });
+
   test('reports the tool calls of an MCP SDK 2.x handler, served through @modelcontextprotocol/node', async () => {
     const sink = reportSink();
     const app = express();
