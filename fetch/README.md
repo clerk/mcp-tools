@@ -10,7 +10,7 @@ npm install @clerk/mcp-tools @clerk/backend @modelcontextprotocol/server
 
 These are optional peer dependencies, so the package manager doesn't install them for you or warn when one is missing. The package is ESM-only: it has no CommonJS build, so import it from an ES module.
 
-`createClerkMcpWorker` serves MCP with `createMcpHandler` from `@modelcontextprotocol/server` (MCP SDK 2.x), which it loads on the first request. `clerkInstrumentHandler` imports no MCP SDK: it serves the handler `createMcpHandler` returns, or any `fetch`-style MCP handler. Install the SDK your handler is built with. TypeScript Workers need `@modelcontextprotocol/server` installed even then, as a dev dependency at least: the subpath's type declarations import its types for `createClerkMcpWorker`, so without it a type check with `skipLibCheck` off fails.
+`createClerkMcpWorker` serves MCP with `createMcpHandler` from `@modelcontextprotocol/server` (MCP SDK 2.x), which it loads on the first request. `clerkInstrumentHandler` imports no MCP SDK: it serves the handler `createMcpHandler` returns, or any `fetch`-style MCP handler. Install the SDK your handler is built with. The subpath's type declarations import no MCP SDK types, so a Worker without the SDK type-checks with `skipLibCheck` off.
 
 Both build their Clerk client with `createClerkClient` from `@clerk/backend`, from `CLERK_SECRET_KEY` and `CLERK_PUBLISHABLE_KEY` in the Worker `env` passed to `fetch`, and `CLERK_API_URL`, `CLERK_API_VERSION`, and `CLERK_JWT_KEY` when they are set. It never reads `process.env`. It loads the package only when it builds that client, so a Worker that passes `clerkClient` or `verifyToken` doesn't need it. Set the keys as Worker secrets:
 
