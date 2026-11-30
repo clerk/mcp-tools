@@ -530,6 +530,40 @@ export function beginToolCallContext({
  */
 export const AUTH_FAILURE_BODY_LIMIT = 64 * 1024;
 
+// How long a refused request's answer waits for a small body to arrive, for its report
+const AUTH_FAILURE_BODY_WAIT_MS = 500;
+
+/**
+ * Waits for the body of a refused request to be read, when its `Content-Length` says it is small enough to report, for at
+ * most `AUTH_FAILURE_BODY_WAIT_MS`. Cloudflare Workers refuse to read a request's body once its response has been
+ * sent, so a body read only afterwards would leave the report without its method and tool name. A body without a
+ * `Content-Length`, or too large to report, is still read afterwards, where the runtime allows it, so the answer never
+ * waits on a body that may never end.
+ * @param contentLength - The request's `Content-Length` header
+ * @param body - The body the adapter started reading for `reportAuthFailure`
+ * @returns A promise for the adapter to await before it answers, or `undefined` when it should answer at once
+ */
+export function untilSmallBodyRead(
+  contentLength: string | null | undefined,
+  body: Promise<unknown>,
+): Promise<void> | undefined {
+  if (
+    contentLength == null ||
+    !/^\d+$/.test(contentLength) ||
+    Number(contentLength) > AUTH_FAILURE_BODY_LIMIT
+  ) {
+    return undefined;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    body.then(
+      () => undefined,
+      () => undefined,
+    ),
+    new Promise<void>((resolve) => (timer = setTimeout(resolve, AUTH_FAILURE_BODY_WAIT_MS))),
+  ]).finally(() => clearTimeout(timer));
+}
+
 /**
  * Why `clerkInstrumentHandler` answered a request with a 401, 403 or 421, and, for a 403, the auth info of the token
  * that lacked the scopes.
