@@ -20,7 +20,6 @@ import { clerkInstrumentServer } from '../server';
 import {
   beginToolCallContext,
   createReporter,
-  normalizeIpAddress,
   reportAuthFailure,
   resolveReporting,
   toolCallOutcome,
@@ -37,10 +36,6 @@ const USER_AGENT = 'claude-code/2.1.0';
 const SECRET_KEY = 'sk_test_reporting';
 const PUBLISHABLE_KEY = 'pk_test_Y2xlcmsuZXhhbXBsZS5jb20k';
 const SESSION_ID = '3f1c9a2e-6b7d-4e8f-9a0b-1c2d3e4f5a6b';
-// `printf %s "$PUBLISHABLE_KEY:$SESSION_ID" | sha256sum | cut -c1-32`
-const SESSION_ID_HASH = '55bb9bef53cfd2eeb24ce14a530b4155';
-// The same, for a session ID of 256 `a`s
-const LONGEST_SESSION_ID_HASH = 'b81fd5d2175b2c2cd17aa168df93bfc4';
 
 const clerkClient = {
   authenticateRequest: async () => ({
@@ -209,7 +204,6 @@ const expectedCalls = (overrides: Record<string, unknown> = {}) => [
     handler_ms: expect.any(Number),
     occurred_at: expect.any(Number),
     ...IDENTITY,
-    user_agent: USER_AGENT,
     ...overrides,
   },
   {
@@ -222,7 +216,6 @@ const expectedCalls = (overrides: Record<string, unknown> = {}) => [
     handler_ms: expect.any(Number),
     occurred_at: expect.any(Number),
     ...IDENTITY,
-    user_agent: USER_AGENT,
     ...overrides,
   },
 ];
@@ -241,7 +234,7 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/hono', () => {
     await callTools(app.fetch);
     await app.settled();
 
-    expect(sink.calls()).toEqual(expectedCalls({ ip_address: '203.0.113.7' }));
+    expect(sink.calls()).toEqual(expectedCalls());
     expectGoldenShape(sink.bodies, { exact: true });
     expect(sink.requests[0]).toEqual({
       url: 'https://api.clerk.com/v1/mcp_events',
@@ -285,9 +278,7 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/hono', () => {
     expect(await response.text()).toContain('pong');
     await app.settled();
 
-    expect(sink.calls()).toEqual([
-      expectedCalls({ ip_address: '203.0.113.7', protocol_version: '2026-07-28' })[0],
-    ]);
+    expect(sink.calls()).toEqual([expectedCalls({ protocol_version: '2026-07-28' })[0]]);
     expectGoldenShape(sink.bodies, { exact: true });
   });
 
@@ -297,8 +288,6 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/hono', () => {
       reporting: {
         fetch: sink.fetch,
         secretKey: SECRET_KEY,
-        ipAddress: false,
-        userAgent: false,
         identity: false,
         tools: (name) => name !== 'fail',
         serverName: 'acme-production',
@@ -319,23 +308,6 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/hono', () => {
         occurred_at: expect.any(Number),
       },
     ]);
-  });
-
-  test('reports the address an ipAddress function returns, when it is one', async () => {
-    const sink = reportSink();
-    const addresses = ['2001:db8::1', 'not-an-address'];
-    const app = honoApp(sdkV2Handler(), {
-      reporting: {
-        fetch: sink.fetch,
-        secretKey: SECRET_KEY,
-        ipAddress: () => addresses.shift(),
-      },
-    });
-
-    for (let i = 0; i < 2; i++) await (await app.fetch(RESOURCE_URL, toolCallInit('ping'))).text();
-    await app.settled();
-
-    expect(sink.calls().map((call) => call.ip_address)).toEqual(['2001:db8::1', undefined]);
   });
 
   test('reports nothing when reporting is off', async () => {
@@ -451,7 +423,7 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/express', () => {
     );
 
     await vi.waitFor(() => expect(sink.calls()).toHaveLength(2), { timeout: 3000 });
-    expect(sink.calls()).toEqual(expectedCalls({ ip_address: '127.0.0.1' }));
+    expect(sink.calls()).toEqual(expectedCalls());
     expectGoldenShape(sink.bodies);
   });
 
@@ -484,7 +456,7 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/express', () => {
     );
 
     await vi.waitFor(() => expect(sink.calls()).toHaveLength(2), { timeout: 3000 });
-    expect(sink.calls()).toEqual(expectedCalls({ ip_address: '127.0.0.1' }));
+    expect(sink.calls()).toEqual(expectedCalls());
     expectGoldenShape(sink.bodies);
   });
 
@@ -560,28 +532,6 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/next', () => {
     await vi.waitFor(() => expect(sink.calls()).toHaveLength(2), { timeout: 3000 });
     expect(sink.calls()).toEqual(expectedCalls());
     expectGoldenShape(sink.bodies);
-  });
-
-  test('reports the address Vercel sets on x-real-ip', async () => {
-    vi.stubEnv('VERCEL', '1');
-    const sink = reportSink();
-    const route = nextAdapter.clerkInstrumentHandler(sdkV2Handler(), {
-      resourceUrl: RESOURCE_URL,
-      clerkClient,
-      reporting: { fetch: sink.fetch, secretKey: SECRET_KEY },
-    });
-    const init = toolCallInit('ping');
-
-    const response = await route(
-      new Request(RESOURCE_URL, {
-        ...init,
-        headers: { ...(init.headers as Record<string, string>), 'x-real-ip': '198.51.100.4' },
-      }),
-    );
-    await response.text();
-
-    await vi.waitFor(() => expect(sink.calls()).toHaveLength(1), { timeout: 3000 });
-    expect(sink.calls()[0]!.ip_address).toBe('198.51.100.4');
   });
 
   test('warns once and serves the request when no secret key is set', async () => {
@@ -1075,7 +1025,6 @@ const expectedRequestEvents = (base: Record<string, unknown>) => {
     occurred_at: expect.any(Number),
     server_name: 'acme-mcp',
     ...IDENTITY,
-    user_agent: USER_AGENT,
     ...base,
     ...fields,
   });
@@ -1171,7 +1120,7 @@ describe.each<{
       });
       await useEverything(app.fetch);
       await app.settled();
-      return { ip_address: '203.0.113.7' };
+      return {};
     },
   },
   {
@@ -1190,7 +1139,7 @@ describe.each<{
       await withListening(app, (baseUrl) =>
         useEverything((input, init) => fetch(input, withUserAgent(init)), `${baseUrl}/mcp`),
       );
-      return { ip_address: '127.0.0.1' };
+      return {};
     },
   },
   {
@@ -1203,7 +1152,7 @@ describe.each<{
       await withListening(app, (baseUrl) =>
         useEverything((input, init) => fetch(input, withUserAgent(init)), `${baseUrl}/mcp`),
       );
-      return { ip_address: '127.0.0.1' };
+      return {};
     },
   },
   {
@@ -1340,7 +1289,7 @@ describe('request reports', () => {
     expectGoldenShape(sink.bodies);
   });
 
-  test('carry the protocol version the same server negotiated in initialize, and the hash of its session', async () => {
+  test('carry the protocol version the same server negotiated in initialize, and never its session ID', async () => {
     vi.stubEnv('CLERK_PUBLISHABLE_KEY', PUBLISHABLE_KEY);
     const sink = reportSink();
     const server = new McpServer({ name: 'acme-mcp', version: '1.0.0' });
@@ -1376,22 +1325,12 @@ describe('request reports', () => {
     });
 
     await vi.waitFor(() => expect(sink.events()).toHaveLength(5), { timeout: 3000 });
-    expect(
-      sink.events().map(({ type, protocol_version, session_id_hash }) => ({
-        type,
-        protocol_version,
-        session_id_hash,
-      })),
-    ).toEqual([
-      // `initialize` is sent before the server issues a session ID
-      { type: 'client_initialized', protocol_version: '2025-11-25', session_id_hash: undefined },
-      ...['list_request', 'tool_call', 'resource_read', 'prompt_get'].map((type) => ({
-        type,
-        protocol_version: '2025-11-25',
-        // `printf %s "$PUBLISHABLE_KEY:session-1" | sha256sum | cut -c1-32`
-        session_id_hash: '922bfec6b4759d526e92ccfab6beebdc',
-      })),
-    ]);
+    expect(sink.events().map(({ type, protocol_version }) => ({ type, protocol_version }))).toEqual(
+      ['client_initialized', 'list_request', 'tool_call', 'resource_read', 'prompt_get'].map(
+        (type) => ({ type, protocol_version: '2025-11-25' }),
+      ),
+    );
+    for (const event of sink.events()) expect(event).not.toHaveProperty('session_id_hash');
     expectGoldenShape(sink.bodies);
     expect(JSON.stringify(sink.bodies)).not.toContain('session-1');
   });
@@ -1665,8 +1604,6 @@ describe('client IDs in reports', () => {
 describe('reporting options', () => {
   test('defaults every field on', () => {
     expect(resolveReporting('clerkInstrumentHandler', true)).toEqual({
-      ipAddress: true,
-      userAgent: true,
       identity: true,
       tools: undefined,
       serverName: undefined,
@@ -1681,7 +1618,9 @@ describe('reporting options', () => {
   test.each([
     ['an unknown key', { ipAdress: false }, 'reporting has no ipAdress option'],
     ['a string', 'yes', 'reporting must be true, false, or an options object'],
-    ['a non-boolean flag', { userAgent: 'no' }, 'reporting.userAgent must be a boolean'],
+    ['a non-boolean flag', { identity: 'no' }, 'reporting.identity must be a boolean'],
+    ['the removed ipAddress option', { ipAddress: false }, 'reporting has no ipAddress option'],
+    ['the removed userAgent option', { userAgent: false }, 'reporting has no userAgent option'],
     ['a tools list', { tools: ['ping'] }, 'reporting.tools must be a function'],
     ['a server name the API refuses', { serverName: 'acme\nmcp' }, 'reporting.serverName must be'],
     ['an HTTP API URL', { apiUrl: 'http://api.clerk.com' }, 'reporting.apiUrl must use HTTPS'],
@@ -1694,7 +1633,7 @@ describe('reporting options', () => {
   test('warn once for a tools function that throws on a tool call, and once more on an auth failure', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const sink = reportSink();
-    const reporting = resolveReporting<undefined>('clerkInstrumentHandler', {
+    const reporting = resolveReporting('clerkInstrumentHandler', {
       fetch: sink.fetch,
       secretKey: SECRET_KEY,
       tools: () => {
@@ -1705,10 +1644,6 @@ describe('reporting options', () => {
       caller: 'clerkInstrumentHandler',
       reporting,
       authInfo: { token: 'token', clientId: 'client', scopes: [] },
-      request: undefined,
-      defaultIpAddress: () => undefined,
-      userAgent: () => undefined,
-      sessionIdHash: undefined,
       env: { secretKey: undefined, apiUrl: undefined },
     })!;
 
@@ -1719,10 +1654,6 @@ describe('reporting options', () => {
         reporting,
         answer: { failure: { reason: 'missing_token' }, status: 401, authInfo: undefined },
         body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ping' } },
-        request: undefined,
-        defaultIpAddress: () => undefined,
-        userAgent: () => undefined,
-        sessionIdHash: undefined,
         env: { secretKey: undefined, apiUrl: undefined },
       });
     }
@@ -1757,10 +1688,6 @@ describe('tool call reports', () => {
         secretKey: SECRET_KEY,
       }),
       authInfo: { token: 'token', clientId: 'client', scopes: [] },
-      request: undefined,
-      defaultIpAddress: () => undefined,
-      userAgent: () => undefined,
-      sessionIdHash: undefined,
       env: { secretKey: undefined, apiUrl: undefined },
     })!;
 
@@ -1772,28 +1699,30 @@ describe('tool call reports', () => {
 
   test('end a batch before its body reaches 120 KB, sending it without waiting', async () => {
     const sink = reportSink();
-    const context = beginToolCallContext({
-      caller: 'clerkInstrumentHandler',
-      reporting: resolveReporting('clerkInstrumentHandler', {
-        fetch: sink.fetch,
+    const reporter = createReporter(
+      'clerkInstrumentHandler',
+      createBackendApiClient('clerkInstrumentHandler', {
         secretKey: SECRET_KEY,
+        fetch: sink.fetch,
       }),
-      authInfo: { token: 'token', clientId: 'client', scopes: [] },
-      request: undefined,
-      defaultIpAddress: () => undefined,
-      // The longest user agent sent, 512 characters of three bytes each, makes each event 1,679 bytes long
-      userAgent: () => '漢'.repeat(512),
-      sessionIdHash: undefined,
-      env: { secretKey: undefined, apiUrl: undefined },
-    })!;
+    );
+    const event = {
+      type: 'tool_call',
+      occurred_at: 1_764_000_000_000,
+      tool_name: '',
+      status: 'success',
+      duration_ms: 1,
+    } as const;
+    // A long tool name makes each event, with the comma before it, 1,679 bytes long
+    const toolName = 'a'.repeat(1679 - (JSON.stringify(event).length + 1));
 
-    const call = () => context.startToolCall('ping', 'acme-mcp')!({ status: 'success' });
+    const call = () => reporter.enqueue({ ...event, tool_name: toolName });
     for (let i = 0; i < 73; i++) call();
     expect(sink.fetch).not.toHaveBeenCalled();
     call();
     expect(sink.fetch).toHaveBeenCalledTimes(1);
     for (let i = 74; i < 150; i++) call();
-    await context.flush();
+    await reporter.flush();
 
     const sizes = sink.fetch.mock.calls.map(
       ([, init]) => new TextEncoder().encode(String(init?.body)).length,
@@ -1847,10 +1776,6 @@ describe('tool call reports', () => {
       caller: 'clerkInstrumentHandler',
       reporting: resolveReporting('clerkInstrumentHandler', { fetch, secretKey: SECRET_KEY }),
       authInfo: { token: 'token', clientId: 'client', scopes: [] },
-      request: undefined,
-      defaultIpAddress: () => undefined,
-      userAgent: () => undefined,
-      sessionIdHash: undefined,
       env: { secretKey: undefined, apiUrl: undefined },
     })!;
 
@@ -1890,10 +1815,6 @@ describe('tool call reports', () => {
         secretKey: SECRET_KEY,
       }),
       authInfo: { token: 'token', clientId: 'client', scopes: [] },
-      request: undefined,
-      defaultIpAddress: () => undefined,
-      userAgent: () => undefined,
-      sessionIdHash: undefined,
       env: { secretKey: undefined, apiUrl: undefined },
     })!;
 
@@ -1931,10 +1852,6 @@ describe('tool call reports', () => {
         caller: 'clerkInstrumentHandler',
         reporting: resolveReporting('clerkInstrumentHandler', { fetch, secretKey: SECRET_KEY }),
         authInfo: { token: 'token', clientId: 'client', scopes: [] },
-        request: undefined,
-        defaultIpAddress: () => undefined,
-        userAgent: () => undefined,
-        sessionIdHash: undefined,
         env: { secretKey: undefined, apiUrl: undefined },
       })!;
 
@@ -1964,10 +1881,6 @@ describe('tool call reports', () => {
         secretKey: SECRET_KEY,
       }),
       authInfo: { token: 'token', clientId: 'client', scopes: [] },
-      request: undefined,
-      defaultIpAddress: () => undefined,
-      userAgent: () => undefined,
-      sessionIdHash: undefined,
       env: { secretKey: undefined, apiUrl: undefined },
     })!;
 
@@ -2000,10 +1913,6 @@ describe('tool call reports', () => {
           secretKey: SECRET_KEY,
         }),
         authInfo: { token: 'token', clientId: 'client', scopes: [] },
-        request: undefined,
-        defaultIpAddress: () => undefined,
-        userAgent: () => undefined,
-        sessionIdHash: undefined,
         env: { secretKey: undefined, apiUrl: undefined },
       })!;
       context.startToolCall('ping', 'acme-mcp')!({ status: 'success' });
@@ -2052,18 +1961,6 @@ describe('tool call reports', () => {
       status: 'error',
       errorCode: 'jsonrpc:-32602',
     });
-  });
-
-  test.each([
-    ['203.0.113.7', '203.0.113.7'],
-    ['::ffff:127.0.0.1', '127.0.0.1'],
-    ['2001:db8::1', '2001:db8::1'],
-    [' 198.51.100.4 ', '198.51.100.4'],
-    ['198.51.100.4, 10.0.0.1', undefined],
-    ['localhost', undefined],
-    [undefined, undefined],
-  ])('report %j as the IP address %j', (input, expected) => {
-    expect(normalizeIpAddress(input)).toBe(expected);
   });
 });
 
@@ -2161,12 +2058,6 @@ function authFailureInit(authorization: string | undefined, body?: unknown): Req
   };
 }
 
-const ADDRESSES: Record<AuthFailureAdapter, Record<string, string>> = {
-  hono: { ip_address: '203.0.113.7' },
-  express: { ip_address: '127.0.0.1' },
-  next: {},
-};
-
 describe.each<AuthFailureAdapter>(['hono', 'express', 'next'])(
   'auth failure reports from clerkInstrumentHandler on %s',
   (adapter) => {
@@ -2232,8 +2123,6 @@ describe.each<AuthFailureAdapter>(['hono', 'express', 'next'])(
             occurred_at: expect.any(Number),
             method: 'tools/call',
             tool_name: 'ping',
-            user_agent: USER_AGENT,
-            ...ADDRESSES[adapter],
             ...event,
           })),
         );
@@ -2350,7 +2239,7 @@ describe.each<AuthFailureAdapter>(['hono', 'express', 'next'])(
       expectGoldenShape(sink.bodies, { exact: adapter === 'hono' });
     });
 
-    test('leave out the identity of a 403 when identity is off, and the IP address and user agent when they are', async () => {
+    test('leave out the identity of a 403 when identity is off', async () => {
       const sink = reportSink();
       await sendToAdapter(
         adapter,
@@ -2360,8 +2249,6 @@ describe.each<AuthFailureAdapter>(['hono', 'express', 'next'])(
             fetch: sink.fetch,
             secretKey: SECRET_KEY,
             identity: false,
-            ipAddress: false,
-            userAgent: false,
           },
         },
         RESOURCE_URL,
@@ -2422,7 +2309,7 @@ describe('auth failure reports under a burst of refused requests', () => {
       const sent: unknown[] = [];
       let calls = 0;
       let follower: Promise<{ drain: Promise<void> | undefined }> | undefined;
-      const reporting = resolveReporting<undefined>('clerkInstrumentHandler', {
+      const reporting = resolveReporting('clerkInstrumentHandler', {
         secretKey: `${SECRET_KEY}_${ticks}`,
         fetch: async (_input: unknown, init?: RequestInit) => {
           const call = ++calls;
@@ -2447,10 +2334,6 @@ describe('auth failure reports under a burst of refused requests', () => {
           reporting,
           answer: { failure: { reason: 'missing_token' }, status: 401, authInfo: undefined },
           body: { jsonrpc: '2.0', id: 1, method },
-          request: undefined,
-          defaultIpAddress: () => undefined,
-          userAgent: () => undefined,
-          sessionIdHash: undefined,
           env: { secretKey: undefined, apiUrl: undefined },
         });
 
@@ -2478,7 +2361,7 @@ describe('auth failure reports under a burst of refused requests', () => {
       await released;
       return sink.fetch(input, init);
     });
-    const reporting = resolveReporting<undefined>('clerkInstrumentHandler', {
+    const reporting = resolveReporting('clerkInstrumentHandler', {
       fetch,
       secretKey: SECRET_KEY,
     });
@@ -2486,10 +2369,6 @@ describe('auth failure reports under a burst of refused requests', () => {
       caller: 'clerkInstrumentHandler',
       reporting,
       authInfo: { token: 'token', clientId: 'client', scopes: [] },
-      request: undefined,
-      defaultIpAddress: () => undefined,
-      userAgent: () => undefined,
-      sessionIdHash: undefined,
       env: { secretKey: undefined, apiUrl: undefined },
     })!;
 
@@ -2505,10 +2384,6 @@ describe('auth failure reports under a burst of refused requests', () => {
         reporting,
         answer: { failure: { reason: 'missing_token' }, status: 401, authInfo: undefined },
         body: undefined,
-        request: undefined,
-        defaultIpAddress: () => undefined,
-        userAgent: () => undefined,
-        sessionIdHash: undefined,
         env: { secretKey: undefined, apiUrl: undefined },
       });
     }
@@ -2678,62 +2553,48 @@ function withSessionId(init: RequestInit, sessionId: string | undefined): Reques
 }
 
 describe.each<AuthFailureAdapter>(['hono', 'express', 'next'])(
-  'session ID hashes from clerkInstrumentHandler on %s',
+  'client details from clerkInstrumentHandler on %s',
   (adapter) => {
-    const reported = (sink: ReturnType<typeof reportSink>, count = 1) =>
-      vi.waitFor(() => expect(sink.events()).toHaveLength(count), { timeout: 3000 });
-
-    test('are sent on a tool call and an auth failure, salted with the publishable key, and never the session ID', async () => {
+    test("are never sent: the client's IP address, user agent, and session ID, or a hash of it", async () => {
       vi.stubEnv(PUBLISHABLE_KEY_NAMES[adapter], PUBLISHABLE_KEY);
+      vi.stubEnv('VERCEL', '1');
       const sink = reportSink();
       const reporting = { fetch: sink.fetch, secretKey: SECRET_KEY };
+      const withClientDetails = (init: RequestInit) => {
+        const sent = withSessionId(init, SESSION_ID);
+        return {
+          ...sent,
+          headers: { ...(sent.headers as Record<string, string>), 'x-real-ip': '198.51.100.4' },
+        };
+      };
 
       const answer = await sendToAdapter(
         adapter,
         { reporting },
         RESOURCE_URL,
-        withSessionId(toolCallInit('ping'), SESSION_ID),
+        withClientDetails(toolCallInit('ping')),
       );
       expect(answer.status).toBe(200);
       await sendToAdapter(
         adapter,
         { reporting },
         RESOURCE_URL,
-        withSessionId(authFailureInit(undefined), SESSION_ID),
+        withClientDetails(authFailureInit(undefined)),
       );
 
-      await reported(sink, 2);
-      expect(sink.events()).toEqual([
-        expect.objectContaining({ type: 'tool_call', session_id_hash: SESSION_ID_HASH }),
-        expect.objectContaining({ type: 'auth_failure', session_id_hash: SESSION_ID_HASH }),
-      ]);
+      await vi.waitFor(() => expect(sink.events()).toHaveLength(2), { timeout: 3000 });
+      expect(sink.events().map((event) => event.type)).toEqual(['tool_call', 'auth_failure']);
+      for (const event of sink.events()) {
+        for (const field of ['ip_address', 'user_agent', 'session_id_hash']) {
+          expect(event).not.toHaveProperty(field);
+        }
+      }
       expectGoldenShape(sink.bodies, { exact: adapter === 'hono' });
-      expect(JSON.stringify(sink.bodies)).not.toContain(SESSION_ID);
+      const sent = JSON.stringify(sink.bodies);
+      for (const detail of [SESSION_ID, USER_AGENT, '198.51.100.4', '203.0.113.7', '127.0.0.1']) {
+        expect(sent).not.toContain(detail);
+      }
     });
-
-    test.each([
-      ['no session ID', PUBLISHABLE_KEY, undefined, undefined],
-      ['no publishable key', undefined, SESSION_ID, undefined],
-      ['an empty session ID', PUBLISHABLE_KEY, '', undefined],
-      ['a session ID of 257 characters', PUBLISHABLE_KEY, 'a'.repeat(257), undefined],
-      ['a session ID of 256 characters', PUBLISHABLE_KEY, 'a'.repeat(256), LONGEST_SESSION_ID_HASH],
-    ])(
-      'are sent only when there is something to hash: %s',
-      async (_, publishableKey, sessionId, expected) => {
-        vi.stubEnv(PUBLISHABLE_KEY_NAMES[adapter], publishableKey);
-        const sink = reportSink();
-        await sendToAdapter(
-          adapter,
-          { reporting: { fetch: sink.fetch, secretKey: SECRET_KEY } },
-          RESOURCE_URL,
-          withSessionId(authFailureInit(undefined), sessionId),
-        );
-
-        await reported(sink);
-        expect(sink.events()[0]!.session_id_hash).toBe(expected);
-        if (sessionId) expect(JSON.stringify(sink.bodies)).not.toContain(sessionId);
-      },
-    );
   },
 );
 
@@ -2773,10 +2634,6 @@ describe('cancelled tool calls', () => {
         secretKey: SECRET_KEY,
       }),
       authInfo,
-      request: undefined,
-      defaultIpAddress: () => undefined,
-      userAgent: () => undefined,
-      sessionIdHash: undefined,
       env: { secretKey: undefined, apiUrl: undefined },
     })!;
     const deliver = (message: object) =>

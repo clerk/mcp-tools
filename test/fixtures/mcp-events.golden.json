@@ -12,8 +12,6 @@
       "client_id": "Ab12Cd34Ef56Gh78",
       "oauth_access_token_id": "oat_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
       "org_id": "org_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
-      "ip_address": "203.0.113.7",
-      "user_agent": "claude-code/2.1.0",
       "tool_name": "ping",
       "status": "success",
       "duration_ms": 12,
@@ -27,8 +25,6 @@
       "client_id": "Ab12Cd34Ef56Gh78",
       "oauth_access_token_id": "oat_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
       "org_id": "org_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
-      "ip_address": "203.0.113.7",
-      "user_agent": "claude-code/2.1.0",
       "tool_name": "fail",
       "status": "error",
       "error_code": "upstream_timeout",
@@ -43,8 +39,6 @@
       "client_id": "Ab12Cd34Ef56Gh78",
       "oauth_access_token_id": "oat_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
       "org_id": "org_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
-      "ip_address": "203.0.113.7",
-      "user_agent": "claude-code/2.1.0",
       "tool_name": "crash",
       "status": "error",
       "error_code": "thrown:TypeError",
@@ -60,8 +54,6 @@
       "client_id": "Ab12Cd34Ef56Gh78",
       "oauth_access_token_id": "oat_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
       "org_id": "org_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
-      "ip_address": "203.0.113.7",
-      "user_agent": "claude-code/2.1.0",
       "tool_name": "ping",
       "status": "success",
       "duration_ms": 12,
@@ -75,13 +67,10 @@
       "client_id": "Ab12Cd34Ef56Gh78",
       "oauth_access_token_id": "oat_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
       "org_id": "org_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
-      "ip_address": "203.0.113.7",
-      "user_agent": "claude-code/2.1.0",
       "tool_name": "ping",
       "status": "success",
       "duration_ms": 12,
-      "handler_ms": 9,
-      "session_id_hash": "55bb9bef53cfd2eeb24ce14a530b4155"
+      "handler_ms": 9
     },
     {
       "type": "tool_call",
@@ -92,13 +81,10 @@
       "client_id": "Ab12Cd34Ef56Gh78",
       "oauth_access_token_id": "oat_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
       "org_id": "org_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
-      "ip_address": "203.0.113.7",
-      "user_agent": "claude-code/2.1.0",
       "tool_name": "ping",
       "status": "success",
       "duration_ms": 12,
-      "handler_ms": 9,
-      "session_id_hash": "55bb9bef53cfd2eeb24ce14a530b4155"
+      "handler_ms": 9
     },
     {
       "type": "tool_call",
@@ -109,19 +95,14 @@
       "client_id": "https://app.example.com/oauth/client-metadata.json",
       "oauth_access_token_id": "oat_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
       "org_id": "org_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
-      "ip_address": "203.0.113.7",
-      "user_agent": "claude-code/2.1.0",
       "tool_name": "ping",
       "status": "success",
       "duration_ms": 12,
-      "handler_ms": 9,
-      "session_id_hash": "55bb9bef53cfd2eeb24ce14a530b4155"
+      "handler_ms": 9
     },
     {
       "type": "auth_failure",
       "occurred_at": 1795605601000,
-      "ip_address": "203.0.113.7",
-      "user_agent": "claude-code/2.1.0",
       "reason": "invalid_token",
       "http_status": 401,
       "verifier_code": "token-invalid",
@@ -135,8 +116,6 @@
       "client_id": "Ab12Cd34Ef56Gh78",
       "oauth_access_token_id": "oat_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
       "org_id": "org_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
-      "ip_address": "203.0.113.7",
-      "user_agent": "claude-code/2.1.0",
       "reason": "insufficient_scope",
       "http_status": 403,
       "method": "tools/call",
@@ -146,8 +125,6 @@
       "type": "auth_failure",
       "occurred_at": 1795605601500,
       "protocol_version": "2026-07-28",
-      "ip_address": "203.0.113.7",
-      "user_agent": "claude-code/2.1.0",
       "reason": "missing_token",
       "http_status": 401,
       "method": "tools/call",
@@ -156,13 +133,10 @@
     {
       "type": "auth_failure",
       "occurred_at": 1795605604000,
-      "ip_address": "203.0.113.7",
-      "user_agent": "claude-code/2.1.0",
       "reason": "missing_token",
       "http_status": 401,
       "method": "tools/call",
-      "tool_name": "ping",
-      "session_id_hash": "55bb9bef53cfd2eeb24ce14a530b4155"
+      "tool_name": "ping"
     },
     {
       "type": "client_initialized",
@@ -172,8 +146,6 @@
       "client_id": "Ab12Cd34Ef56Gh78",
       "oauth_access_token_id": "oat_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
       "org_id": "org_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
-      "ip_address": "203.0.113.7",
-      "user_agent": "claude-code/2.1.0",
       "client_name": "claude-code",
       "client_version": "2.1.0",
       "requested_protocol_version": "2025-11-25",
@@ -188,8 +160,6 @@
       "client_id": "Ab12Cd34Ef56Gh78",
       "oauth_access_token_id": "oat_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
       "org_id": "org_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
-      "ip_address": "203.0.113.7",
-      "user_agent": "claude-code/2.1.0",
       "method": "tools/list",
       "item_count": 3
     },
@@ -202,11 +172,8 @@
       "client_id": "Ab12Cd34Ef56Gh78",
       "oauth_access_token_id": "oat_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
       "org_id": "org_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
-      "ip_address": "203.0.113.7",
-      "user_agent": "claude-code/2.1.0",
       "method": "tools/list",
-      "item_count": 3,
-      "session_id_hash": "55bb9bef53cfd2eeb24ce14a530b4155"
+      "item_count": 3
     },
     {
       "type": "resource_read",
@@ -217,8 +184,6 @@
       "client_id": "Ab12Cd34Ef56Gh78",
       "oauth_access_token_id": "oat_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
       "org_id": "org_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
-      "ip_address": "203.0.113.7",
-      "user_agent": "claude-code/2.1.0",
       "resource_name": "customer-profile",
       "resource_uri_template": "customers://{customerId}/profile",
       "status": "success",
@@ -233,8 +198,6 @@
       "client_id": "Ab12Cd34Ef56Gh78",
       "oauth_access_token_id": "oat_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
       "org_id": "org_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
-      "ip_address": "203.0.113.7",
-      "user_agent": "claude-code/2.1.0",
       "resource_name": "customer-profile",
       "resource_uri_template": "customers://{customerId}/profile",
       "status": "error",
@@ -250,8 +213,6 @@
       "client_id": "Ab12Cd34Ef56Gh78",
       "oauth_access_token_id": "oat_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
       "org_id": "org_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
-      "ip_address": "203.0.113.7",
-      "user_agent": "claude-code/2.1.0",
       "resource_uri_scheme": "secret",
       "status": "error",
       "error_code": "not_found",
@@ -266,14 +227,11 @@
       "client_id": "Ab12Cd34Ef56Gh78",
       "oauth_access_token_id": "oat_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
       "org_id": "org_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
-      "ip_address": "203.0.113.7",
-      "user_agent": "claude-code/2.1.0",
       "resource_name": "customer-profile",
       "resource_uri_template": "customers://{customerId}/profile",
       "status": "success",
       "duration_ms": 15,
-      "handler_ms": 11,
-      "session_id_hash": "55bb9bef53cfd2eeb24ce14a530b4155"
+      "handler_ms": 11
     },
     {
       "type": "prompt_get",
@@ -284,8 +242,6 @@
       "client_id": "Ab12Cd34Ef56Gh78",
       "oauth_access_token_id": "oat_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
       "org_id": "org_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
-      "ip_address": "203.0.113.7",
-      "user_agent": "claude-code/2.1.0",
       "prompt_name": "greet",
       "status": "success",
       "duration_ms": 4,
@@ -300,8 +256,6 @@
       "client_id": "Ab12Cd34Ef56Gh78",
       "oauth_access_token_id": "oat_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
       "org_id": "org_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
-      "ip_address": "203.0.113.7",
-      "user_agent": "claude-code/2.1.0",
       "prompt_name": "broken_prompt",
       "status": "error",
       "error_code": "thrown:TypeError",
@@ -317,14 +271,11 @@
       "client_id": "Ab12Cd34Ef56Gh78",
       "oauth_access_token_id": "oat_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
       "org_id": "org_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
-      "ip_address": "203.0.113.7",
-      "user_agent": "claude-code/2.1.0",
       "prompt_name": "greet",
       "status": "success",
       "duration_ms": 4,
       "handler_ms": 2,
-      "message_count": 2,
-      "session_id_hash": "55bb9bef53cfd2eeb24ce14a530b4155"
+      "message_count": 2
     }
   ]
 }

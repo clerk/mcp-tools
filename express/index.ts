@@ -25,7 +25,6 @@ import {
   AUTH_FAILURE_BODY_LIMIT,
   beginToolCallContext,
   checkToolCallContext,
-  hashSessionId,
   reportAuthFailure,
   reportingKey,
   resolveReporting,
@@ -63,8 +62,7 @@ export type { AICatalogHandlerOptions, ServerCardHandlerOptions };
  * verifies each token with the Express request, `resourceUrl` is optional, and `clerkClient` is not allowed.
  * `reporting` turns on MCP activity reporting. The deprecated `mcpAuth` takes the same options without it.
  */
-export type McpAuthOptions = MiddlewareAuthOptions<express.Request> &
-  ReportingOption<express.Request>;
+export type McpAuthOptions = MiddlewareAuthOptions<express.Request> & ReportingOption;
 
 /**
  * What `clerkInstrumentHandler` serves: the handler `createMcpHandler` from MCP SDK 2.x (`@modelcontextprotocol/server`)
@@ -634,7 +632,7 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
   );
   const { reporting: reportingOption, ...authOptions } = options;
   assertMcpAuthOptions('clerkInstrumentHandler', authOptions);
-  const reporting = resolveReporting<express.Request>('clerkInstrumentHandler', reportingOption);
+  const reporting = resolveReporting('clerkInstrumentHandler', reportingOption);
   const authenticate = expressAuthenticator(
     'clerkInstrumentHandler',
     authOptions,
@@ -647,13 +645,6 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
           reporting,
           answer,
           body: failedRequestBody(req),
-          request: req,
-          defaultIpAddress: () => req.ip,
-          userAgent: () => req.get('user-agent'),
-          sessionIdHash: hashSessionId(
-            process.env.CLERK_PUBLISHABLE_KEY,
-            req.get('mcp-session-id'),
-          ),
           env: { secretKey: process.env.CLERK_SECRET_KEY, apiUrl: process.env.CLERK_API_URL },
         });
       }),
@@ -665,16 +656,10 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
       const authenticated = await authenticate(req, res);
       if (!authenticated) return;
 
-      const hashing =
-        reporting && hashSessionId(process.env.CLERK_PUBLISHABLE_KEY, req.get('mcp-session-id'));
       const context = beginToolCallContext({
         caller: 'clerkInstrumentHandler',
         reporting,
         authInfo: authenticated.authInfo,
-        request: req,
-        defaultIpAddress: () => req.ip,
-        userAgent: () => req.get('user-agent'),
-        sessionIdHash: hashing && (await hashing),
         env: { secretKey: process.env.CLERK_SECRET_KEY, apiUrl: process.env.CLERK_API_URL },
       });
       if (context && reporting) {
