@@ -30,19 +30,80 @@ export type ClerkMcpServerFactory<Env = ClerkEnv> = (context: {
 }) => McpServer | Promise<McpServer>;
 
 /**
- * Options for `createClerkMcpWorker`: the `server` factory, and the same options as `clerkInstrumentHandler`,
- * `reporting` included.
+ * A change event for the `subscriptions/listen` streams of MCP SDK 2.x, as its `ServerEvent`: each kind is sent as
+ * the notification of the same name, such as `notifications/tools/list_changed`.
+ */
+export type ClerkMcpServerEvent = (
+  | { kind: 'tools_list_changed' }
+  | { kind: 'prompts_list_changed' }
+  | { kind: 'resources_list_changed' }
+  | { kind: 'resource_updated'; uri: string }
+) & { params?: Record<string, unknown> };
+
+/**
+ * The change-event bus the `subscriptions/listen` streams of MCP SDK 2.x subscribe to, as its `ServerEventBus`: the
+ * SDK's `InMemoryServerEventBus`, or your own over a pub/sub service so that every isolate's streams get the events.
+ */
+export type ClerkMcpEventBus = {
+  publish(event: ClerkMcpServerEvent): void;
+  subscribe(listener: (event: ClerkMcpServerEvent) => void): () => void;
+};
+
+/**
+ * The options `createClerkMcpWorker` passes to `createMcpHandler` from MCP SDK 2.x, as its `CreateMcpHandlerOptions`,
+ * which describes each. They are typed here so a Worker type-checks without the SDK installed.
+ */
+export type ClerkMcpHandlerOptions = {
+  /** How 2025-era requests are served: `'stateless'`, the default, or `'reject'` */
+  legacy?: 'stateless' | 'reject';
+  /** Told of out-of-band errors and rejected requests. It never changes an answer. */
+  onerror?: (error: Error) => void;
+  /** How a 2026-07-28 answer is shaped: `'auto'`, the default, `'sse'`, or `'json'`, which drops mid-call notifications */
+  responseMode?: 'auto' | 'sse' | 'json';
+  /** The bus the Worker's `notify` publishes on. By default, one in-memory bus for every MCP handler of the Worker. */
+  bus?: ClerkMcpEventBus;
+  /** How many `subscriptions/listen` streams a handler keeps open at once, 1024 by default */
+  maxSubscriptions?: number;
+  /** The SSE keepalive interval in milliseconds, 15000 by default, or `0` for none */
+  keepAliveMs?: number;
+  /** The largest POST body in bytes the handler reads, 4 MiB by default. A larger one gets a `413`. */
+  maxRequestBodySize?: number;
+};
+
+/**
+ * Publishes change events to the open `subscriptions/listen` streams, as the `notify` of the handler
+ * `createMcpHandler` returns. Safe to call before any request, or with no stream open.
+ */
+export type ClerkMcpNotifier = {
+  /** Sends `notifications/tools/list_changed` */
+  toolsChanged(): void;
+  /** Sends `notifications/prompts/list_changed` */
+  promptsChanged(): void;
+  /** Sends `notifications/resources/list_changed` */
+  resourcesChanged(): void;
+  /** Sends `notifications/resources/updated` for `uri` to the streams subscribed to it */
+  resourceUpdated(uri: string): void;
+};
+
+/**
+ * Options for `createClerkMcpWorker`: the `server` factory, the `handlerOptions` passed to `createMcpHandler`, and
+ * the same options as `clerkInstrumentHandler`, `reporting` included.
  */
 export type ClerkMcpWorkerOptions<Env = ClerkEnv, Ctx = WorkerExecutionContext> = McpAuthOptions<
   Env,
   Ctx
 > & {
   server: ClerkMcpServerFactory<Env>;
+  handlerOptions?: ClerkMcpHandlerOptions;
 };
 
-/** The Worker export `createClerkMcpWorker` returns: `export default` it. */
+/**
+ * The Worker export `createClerkMcpWorker` returns: `export default` it. `notify` publishes change events to the
+ * `subscriptions/listen` streams of every MCP handler it created.
+ */
 export type ClerkMcpWorker<Env = ClerkEnv, Ctx = WorkerExecutionContext> = {
   fetch(request: Request, env: Env, ctx: Ctx): Promise<Response>;
+  notify: ClerkMcpNotifier;
 };
 
 const createClerkMcpWorkerCaller = 'createClerkMcpWorker from @clerk/mcp-tools/fetch';
@@ -73,10 +134,11 @@ const createClerkMcpWorkerCallForm =
  * With `reporting`, it passes each server the factory returns to `clerkInstrumentServer`, and reports its MCP activity
  * and each 401, 403 or 421 as `clerkInstrumentHandler` does. Its tools, resources and prompts report how long their
  * handlers ran, and a handler that threw as a throw, although the factory registered them before the call.
- * @param options - The `server` factory, and the options of `clerkInstrumentHandler`: `resourceUrl` (or
+ * @param options - The `server` factory, `handlerOptions` for `createMcpHandler`, such as `responseMode` and
+ * `maxRequestBodySize`, and the options of `clerkInstrumentHandler`: `resourceUrl` (or
  * `verifyToken`), `requiredScopes`, `challengeScopes`, `discoverable`, `publicAccess`, `clerkClient`,
  * `onAuthFailure`, and `reporting`
- * @returns A Worker export, `{ fetch(request, env, ctx) }`. It answers as `clerkInstrumentHandler` does, and serves MCP
+ * @returns A Worker export, `{ fetch(request, env, ctx), notify }`. It answers as `clerkInstrumentHandler` does, and serves MCP
  * for each request that passed the auth check. A request throws a `Clerk error:` asking to install
  * `@modelcontextprotocol/server` when it can't be loaded.
  * @example
@@ -103,7 +165,15 @@ export function createClerkMcpWorker<Env = ClerkEnv, Ctx = WorkerExecutionContex
       `Clerk error: ${createClerkMcpWorkerCaller} needs a server factory. Call it as ${createClerkMcpWorkerCallForm}`,
     );
   }
-  const { server, ...authOptions } = options;
+  const { server, handlerOptions, ...authOptions } = options;
+  if (
+    handlerOptions !== undefined &&
+    (typeof handlerOptions !== 'object' || handlerOptions === null || Array.isArray(handlerOptions))
+  ) {
+    throw new Error(
+      `Clerk error: ${createClerkMcpWorkerCaller} handlerOptions must be an object of createMcpHandler options`,
+    );
+  }
   // `fetchInstrumentHandler` below rejects a `reporting` that is not valid before any server is created
   const instrument = isReportingOn(authOptions.reporting);
 
@@ -112,17 +182,24 @@ export function createClerkMcpWorker<Env = ClerkEnv, Ctx = WorkerExecutionContex
   // factory's context, and the tests check that it arrives. An env that is not an object, which Cloudflare never
   // passes, gets a handler for its request alone.
   const handlers = new WeakMap<object, Promise<McpHttpHandler>>();
+  // Every handler shares one bus, so `notify` reaches the streams of each. Before the SDK is loaded no stream can be
+  // open, so there is nothing to publish to.
+  let bus = handlerOptions?.bus;
+  const publish = (event: ClerkMcpServerEvent) => bus?.publish(event);
   const loadMcpHandler = (env: Env) => {
     const key = typeof env === 'object' && env !== null ? env : undefined;
     const cached = key && handlers.get(key);
     if (cached) return cached;
-    const created = createSdkHandler(async ({ authInfo }) => {
-      const mcpServer = await server({ authInfo: authInfo as AuthInfo | undefined, env });
-      if (!instrument) return mcpServer;
-      // The factory registered its tools before this call, so the handlers it registered are timed here
-      timeRegisteredHandlers(clerkInstrumentServer(mcpServer));
-      return mcpServer;
-    }).catch((error: unknown) => {
+    const created = createSdkHandler(
+      async ({ authInfo }) => {
+        const mcpServer = await server({ authInfo: authInfo as AuthInfo | undefined, env });
+        if (!instrument) return mcpServer;
+        // The factory registered its tools before this call, so the handlers it registered are timed here
+        timeRegisteredHandlers(clerkInstrumentServer(mcpServer));
+        return mcpServer;
+      },
+      (sdk) => ({ ...handlerOptions, bus: (bus ??= new sdk.InMemoryServerEventBus()) }),
+    ).catch((error: unknown) => {
       // So a later request tries again
       if (key) handlers.delete(key);
       throw error;
@@ -147,6 +224,12 @@ export function createClerkMcpWorker<Env = ClerkEnv, Ctx = WorkerExecutionContex
   );
 
   return {
+    notify: {
+      toolsChanged: () => publish({ kind: 'tools_list_changed' }),
+      promptsChanged: () => publish({ kind: 'prompts_list_changed' }),
+      resourcesChanged: () => publish({ kind: 'resources_list_changed' }),
+      resourceUpdated: (uri) => publish({ kind: 'resource_updated', uri }),
+    },
     fetch: async (request, env, ctx) => {
       // A preflight never carries the token, so it is answered before the auth check, and neither reported nor
       // passed to `onAuthFailure`. The metadata route answers its own.
@@ -200,10 +283,13 @@ function withMcpCorsHeaders(response: Response): Response {
   });
 }
 
+type Sdk = typeof import('@modelcontextprotocol/server');
+
 async function createSdkHandler(
   factory: (context: { authInfo?: unknown }) => McpServer | Promise<McpServer>,
+  handlerOptions: (sdk: Sdk) => ClerkMcpHandlerOptions,
 ): Promise<McpHttpHandler> {
-  let sdk: typeof import('@modelcontextprotocol/server');
+  let sdk: Sdk;
   try {
     sdk = await import('@modelcontextprotocol/server');
   } catch (error) {
@@ -212,5 +298,9 @@ async function createSdkHandler(
       { cause: error },
     );
   }
-  return sdk.createMcpHandler(factory);
+  // The options are typed without the SDK, as its own types describe them
+  return sdk.createMcpHandler(
+    factory,
+    handlerOptions(sdk) as Parameters<Sdk['createMcpHandler']>[1],
+  );
 }
