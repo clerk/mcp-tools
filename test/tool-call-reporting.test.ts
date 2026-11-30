@@ -1912,6 +1912,60 @@ describe('tool call reports', () => {
     ]);
   });
 
+  describe('on a runtime without a usable process.on', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    });
+
+    // A fresh copy of the module, so the exit hook is registered again
+    async function reportOnce(sink: ReturnType<typeof reportSink>) {
+      vi.resetModules();
+      const fresh = await import('../tool-call-reporting');
+      const context = fresh.beginToolCallContext({
+        caller: 'clerkInstrumentHandler',
+        reporting: fresh.resolveReporting('clerkInstrumentHandler', {
+          fetch: sink.fetch,
+          secretKey: SECRET_KEY,
+        }),
+        authInfo: { token: 'token', clientId: 'client', scopes: [] },
+        request: undefined,
+        defaultIpAddress: () => undefined,
+        userAgent: () => undefined,
+        sessionIdHash: undefined,
+        env: { secretKey: undefined, apiUrl: undefined },
+      })!;
+      context.startToolCall('ping', 'acme-mcp')!({ status: 'success' });
+      await context.flush();
+    }
+
+    test('still report on the Next.js Edge runtime, without listening for the exit', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.stubGlobal('EdgeRuntime', 'edge-runtime');
+      const on = vi.spyOn(process, 'on');
+      const sink = reportSink();
+
+      await reportOnce(sink);
+
+      expect(on).not.toHaveBeenCalledWith('beforeExit', expect.anything());
+      expect(sink.calls().map((call) => call.tool_name)).toEqual(['ping']);
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    test('still report when process.on throws, without warning that the API URL is not HTTPS', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.spyOn(process, 'on').mockImplementation(() => {
+        throw new Error('process.on is not supported');
+      });
+      const sink = reportSink();
+
+      await reportOnce(sink);
+
+      expect(sink.calls().map((call) => call.tool_name)).toEqual(['ping']);
+      expect(warn).not.toHaveBeenCalled();
+    });
+  });
+
   test('take the outcome of each kind of tools/call response', () => {
     expect(toolCallOutcome({ result: { content: [] } })).toEqual({ status: 'success' });
     expect(
