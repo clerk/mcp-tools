@@ -893,12 +893,9 @@ function reporterFor<Req>(
   const cacheKey = JSON.stringify([secretKey, apiUrl ?? null]);
   const cached = byKey.get(cacheKey);
   if (cached) return cached;
-  let reporter: Reporter;
+  let client: ReturnType<typeof createBackendApiClient>;
   try {
-    reporter = createReporter(
-      caller,
-      createBackendApiClient(caller, { secretKey, apiUrl, fetch: reporting.fetch }),
-    );
+    client = createBackendApiClient(caller, { secretKey, apiUrl, fetch: reporting.fetch });
   } catch {
     warnOnce(
       'api-url',
@@ -906,6 +903,7 @@ function reporterFor<Req>(
     );
     return undefined;
   }
+  const reporter = createReporter(caller, client);
   byKey.set(cacheKey, reporter);
   return reporter;
 }
@@ -1076,13 +1074,20 @@ export function createReporter(
 
 const exitingReporters = new Set<Reporter>();
 
-// The flush timer does not keep Node.js running, so reports still waiting when the event loop empties are sent then
+// The flush timer does not keep Node.js running, so reports still waiting when the event loop empties are sent then.
+// The Next.js Edge runtime has no exit to wait for, and its `process` has an `on` that throws, so it is skipped
+// there, and a runtime whose `process.on` throws anyway still reports, without the flush on exit.
 function flushBeforeExit(reporter: Reporter) {
+  if (typeof (globalThis as { EdgeRuntime?: unknown }).EdgeRuntime === 'string') return;
   if (typeof process === 'undefined' || typeof process.on !== 'function') return;
   if (exitingReporters.size === 0) {
-    process.on('beforeExit', () => {
-      for (const waiting of exitingReporters) if (waiting.pending() > 0) void waiting.flush();
-    });
+    try {
+      process.on('beforeExit', () => {
+        for (const waiting of exitingReporters) if (waiting.pending() > 0) void waiting.flush();
+      });
+    } catch {
+      return;
+    }
   }
   exitingReporters.add(reporter);
 }
