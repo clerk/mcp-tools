@@ -586,8 +586,8 @@ type NodeMcpHandler = (
  * lets through reaches `handler` with its auth info on `req.auth`, where MCP SDK transports read it.
  *
  * With `reporting`, it reports to Clerk the tool calls of each server passed to `clerkInstrumentServer`, and each 401,
- * 403 or 421 it answers. Reports are sent in batches, about a second after a call or once 100 are waiting, with the
- * `CLERK_SECRET_KEY` the app's environment has.
+ * 403 or 421 it answers. Reports are sent in batches as each authenticated response ends, about a second after a call,
+ * or once 100 are waiting, with the `CLERK_SECRET_KEY` the app's environment has.
  * @param handler - The handler `createMcpHandler` from `@modelcontextprotocol/server` returns, which needs
  * `@modelcontextprotocol/node` installed, or an Express handler of your own
  * @param options - See `McpAuthOptions`. `clerkClient` defaults to `clerkClient` from `@clerk/express`, which reads
@@ -678,6 +678,10 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
         env: { secretKey: process.env.CLERK_SECRET_KEY, apiUrl: process.env.CLERK_API_URL },
       });
       if (context && reporting) {
+        // Sent as the response ends, as well as on the reporter's timer and before Node.js exits: a serverless
+        // function can be frozen, or the process stopped, before either runs. `close` also fires when the client
+        // goes away, which `finish` does not.
+        res.once('close', () => void context.flush());
         res.once('finish', () =>
           checkToolCallContext('clerkInstrumentHandler', context, reporting, {
             method: req.method,
