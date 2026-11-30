@@ -8,6 +8,7 @@ import {
   type McpAuthOptions,
   type WorkerExecutionContext,
   fetchInstrumentHandler,
+  metadataRoute,
 } from './instrument-handler';
 
 // MCP SDK 2.x is an optional peer: a Worker that only uses `clerkInstrumentHandler` may not have it. So this module
@@ -63,6 +64,11 @@ const createClerkMcpWorkerCallForm =
  * The Worker owns every path it is routed: the metadata URL of each listed `resourceUrl` gets the metadata, and every
  * other path is the MCP endpoint. A Worker with other routes sends only those two URLs to it, or uses
  * `clerkInstrumentHandler`.
+ *
+ * Browser-based MCP clients can reach it from any origin: an OPTIONS to the MCP endpoint gets the CORS preflight
+ * without the auth check, and every answer allows any origin and exposes `WWW-Authenticate`, `Mcp-Session-Id` and
+ * `Mcp-Protocol-Version`. Tokens travel in the `Authorization` header, never in cookies, so no origin gains access it
+ * would not have with the token.
  *
  * With `reporting`, it passes each server the factory returns to `clerkInstrumentServer`, and reports its MCP activity
  * and each 401, 403 or 421 as `clerkInstrumentHandler` does. Its tools, resources and prompts report how long their
@@ -125,21 +131,73 @@ export function createClerkMcpWorker<Env = ClerkEnv, Ctx = WorkerExecutionContex
     return created;
   };
 
+  const isMetadataRequest = metadataRoute(authOptions.resourceUrl);
+  const authedFetch = fetchInstrumentHandler<Env, Ctx>(
+    async (request, { authInfo, env }) => {
+      const handler = await loadMcpHandler(env);
+      return handler.fetch(request, { ...(authInfo && { authInfo }) });
+    },
+    // Taking `server` out of the options union leaves one object type that no longer matches it, so it is cast back
+    authOptions as McpAuthOptions<Env, Ctx>,
+    {
+      caller: createClerkMcpWorkerCaller,
+      callForm: createClerkMcpWorkerCallForm,
+      reportingCaller: 'createClerkMcpWorker',
+    },
+  );
+
   return {
-    fetch: fetchInstrumentHandler<Env, Ctx>(
-      async (request, { authInfo, env }) => {
-        const handler = await loadMcpHandler(env);
-        return handler.fetch(request, { ...(authInfo && { authInfo }) });
-      },
-      // Taking `server` out of the options union leaves one object type that no longer matches it, so it is cast back
-      authOptions as McpAuthOptions<Env, Ctx>,
-      {
-        caller: createClerkMcpWorkerCaller,
-        callForm: createClerkMcpWorkerCallForm,
-        reportingCaller: 'createClerkMcpWorker',
-      },
-    ),
+    fetch: async (request, env, ctx) => {
+      // A preflight never carries the token, so it is answered before the auth check, and neither reported nor
+      // passed to `onAuthFailure`. The metadata route answers its own.
+      if (request.method === 'OPTIONS' && !isMetadataRequest(request.url)) {
+        return mcpPreflightResponse(request);
+      }
+      return withMcpCorsHeaders(await authedFetch(request, env, ctx));
+    },
   };
+}
+
+// What a browser-based MCP client reads from each answer: the challenge, and the 2025 session and protocol headers
+const MCP_CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Expose-Headers': 'WWW-Authenticate, Mcp-Session-Id, Mcp-Protocol-Version',
+};
+
+// Sent when the preflight names no headers. A wildcard can't allow `Authorization`, so the headers are listed.
+const MCP_REQUEST_HEADERS =
+  'Authorization, Content-Type, Accept, Last-Event-ID, Mcp-Session-Id, Mcp-Protocol-Version';
+
+/**
+ * The CORS preflight for the MCP endpoint: any origin, the methods MCP SDK 2.x serves, and the request headers the
+ * preflight asks for, which covers the per-request `Mcp-*` headers of protocol revision 2026-07-28. The token is a
+ * header, not a credential the browser adds, so allowing any origin and header gives no origin more access.
+ */
+function mcpPreflightResponse(request: Request): Response {
+  return new Response(null, {
+    status: 204,
+    headers: {
+      ...MCP_CORS_HEADERS,
+      'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers':
+        request.headers.get('access-control-request-headers') ?? MCP_REQUEST_HEADERS,
+      'Access-Control-Max-Age': '86400',
+      Vary: 'Access-Control-Request-Headers',
+    },
+  });
+}
+
+// Adds the MCP endpoint's CORS headers an answer does not already have, keeping the metadata route's own
+function withMcpCorsHeaders(response: Response): Response {
+  const headers = new Headers(response.headers);
+  for (const [name, value] of Object.entries(MCP_CORS_HEADERS)) {
+    if (!headers.has(name)) headers.set(name, value);
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 async function createSdkHandler(

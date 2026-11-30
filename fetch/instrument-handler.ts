@@ -340,7 +340,7 @@ const metadataPath = (resourceUrl: string) => pathAndQuery(resourceMetadataUrlFo
  * bare well-known root, is the Worker's. Without `resourceUrl` the resource is derived from the requested path, so any
  * path below the well-known prefix is answered.
  */
-function metadataRoute(resourceUrl: McpResourceUrl | undefined) {
+export function metadataRoute(resourceUrl: McpResourceUrl | undefined) {
   if (resourceUrl === undefined) {
     return (url: string) => {
       const { pathname } = new URL(url);

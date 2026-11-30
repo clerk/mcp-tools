@@ -620,16 +620,94 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
     expect(res.headers.get('www-authenticate')).toBe(
       `Bearer resource_metadata="${RESOURCE_METADATA_URL}", scope="profile email"`,
     );
-    expect({
-      status: res.status,
-      headers: Object.fromEntries(res.headers),
-      body: await res.text(),
-    }).toEqual({
+    // The Worker adds its CORS headers, so a browser-based client can read the challenge
+    expect(res.headers.get('access-control-allow-origin')).toBe('*');
+    expect(res.headers.get('access-control-expose-headers')).toBe(
+      'WWW-Authenticate, Mcp-Session-Id, Mcp-Protocol-Version',
+    );
+    const headers = Object.fromEntries(res.headers);
+    delete headers['access-control-allow-origin'];
+    delete headers['access-control-expose-headers'];
+    expect({ status: res.status, headers, body: await res.text() }).toEqual({
       status: wrapperRes.status,
       headers: Object.fromEntries(wrapperRes.headers),
       body: await wrapperRes.text(),
     });
     expect(server).not.toHaveBeenCalled();
+  });
+
+  test('answers a CORS preflight to the MCP endpoint without the auth check', async () => {
+    const server = vi.fn(greetingServer);
+    const onAuthFailure = vi.fn();
+    const worker = createClerkMcpWorker({ resourceUrl, server, onAuthFailure });
+
+    const res = await worker.fetch(
+      new Request(resourceUrl, {
+        method: 'OPTIONS',
+        headers: {
+          Origin: 'https://inspector.example',
+          'Access-Control-Request-Method': 'POST',
+          'Access-Control-Request-Headers': 'authorization,content-type,mcp-protocol-version',
+        },
+      }),
+      workerEnv,
+      ctx,
+    );
+
+    expect(res.status).toBe(204);
+    expect(Object.fromEntries(res.headers)).toEqual({
+      'access-control-allow-origin': '*',
+      'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
+      'access-control-allow-headers': 'authorization,content-type,mcp-protocol-version',
+      'access-control-expose-headers': 'WWW-Authenticate, Mcp-Session-Id, Mcp-Protocol-Version',
+      'access-control-max-age': '86400',
+      vary: 'Access-Control-Request-Headers',
+    });
+    expect(await res.text()).toBe('');
+    expect(server).not.toHaveBeenCalled();
+    expect(onAuthFailure).not.toHaveBeenCalled();
+  });
+
+  test('lists the MCP request headers in a preflight that names none', async () => {
+    const worker = createClerkMcpWorker({ resourceUrl, server: greetingServer });
+
+    const res = await worker.fetch(new Request(resourceUrl, { method: 'OPTIONS' }), workerEnv, ctx);
+
+    expect(res.headers.get('access-control-allow-headers')).toBe(
+      'Authorization, Content-Type, Accept, Last-Event-ID, Mcp-Session-Id, Mcp-Protocol-Version',
+    );
+  });
+
+  test('answers a preflight to the metadata URL as clerkInstrumentHandler does', async () => {
+    const worker = createClerkMcpWorker({ resourceUrl, server: greetingServer });
+    const authedHandler = clerkInstrumentHandler(recordingHandler(), { resourceUrl });
+    const preflight = () => new Request(RESOURCE_METADATA_URL, { method: 'OPTIONS' });
+
+    const [res, wrapperRes] = await Promise.all([
+      worker.fetch(preflight(), workerEnv, ctx),
+      authedHandler(preflight(), workerEnv, ctx),
+    ]);
+
+    expect(res.status).toBe(wrapperRes.status);
+    expect(res.headers.get('access-control-allow-methods')).toBe(
+      wrapperRes.headers.get('access-control-allow-methods'),
+    );
+    expect(res.headers.get('allow')).toBe('GET, HEAD, OPTIONS');
+  });
+
+  test('lets any origin read an MCP answer', async () => {
+    const worker = createClerkMcpWorker({ resourceUrl, server: greetingServer });
+
+    const res = await worker.fetch(
+      modernRequest(accessToken(), 'tools/call', { name: 'whoami', arguments: {} }),
+      workerEnv,
+      ctx,
+    );
+
+    expect(res.headers.get('access-control-allow-origin')).toBe('*');
+    expect(await rpcMessage(res)).toMatchObject({
+      result: { content: [{ type: 'text', text: 'user_123: hello from a binding' }] },
+    });
   });
 
   test('serves the protected resource metadata the challenge points to', async () => {
