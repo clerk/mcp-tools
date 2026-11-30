@@ -21,7 +21,6 @@ import {
   AUTH_FAILURE_BODY_LIMIT,
   beginToolCallContext,
   flushAfterResponse,
-  hashSessionId,
   reportAuthFailure,
   resolveReporting,
   untilSmallBodyRead,
@@ -41,8 +40,7 @@ export type WorkerExecutionContext = {
 
 /**
  * One Worker request as `clerkInstrumentHandler` received it: the request, and the `env` and `ctx` the Worker's
- * `fetch` was called with. `verifyToken` and a `reporting.ipAddress` function receive it, so they can reach the
- * Worker's bindings.
+ * `fetch` was called with. `verifyToken` receives it, so it can reach the Worker's bindings.
  */
 export type McpFetchRequest<Env = ClerkEnv, Ctx = WorkerExecutionContext> = {
   request: Request;
@@ -86,7 +84,7 @@ type McpAuthFailureOption = {
  */
 export type McpAuthOptions<Env = ClerkEnv, Ctx = WorkerExecutionContext> = McpAuthFailureOption &
   MiddlewareAuthOptions<McpFetchRequest<Env, Ctx>> &
-  ReportingOption<McpFetchRequest<Env, Ctx>>;
+  ReportingOption;
 
 const clerkInstrumentHandlerCaller = 'clerkInstrumentHandler from @clerk/mcp-tools/fetch';
 const clerkInstrumentHandlerCallForm =
@@ -193,7 +191,7 @@ export function fetchInstrumentHandler<Env, Ctx>(
   );
   const { reporting: reportingOption, ...authOptions } = options;
   assertMcpAuthOptions(caller, authOptions, new Set(['onAuthFailure']));
-  const reporting = resolveReporting<McpFetchRequest<Env, Ctx>>(reportingCaller, reportingOption);
+  const reporting = resolveReporting(reportingCaller, reportingOption);
 
   const authenticate = createBearerAuth(
     caller,
@@ -220,12 +218,7 @@ export function fetchInstrumentHandler<Env, Ctx>(
       reporting,
       answer,
       body,
-      request: fetchRequest,
-      ...reportFields(request, keys),
-      sessionIdHash: hashSessionId(
-        keys.CLERK_PUBLISHABLE_KEY,
-        request.headers.get('mcp-session-id'),
-      ),
+      env: reportingEnv(keys),
     })
       .then((send) => send?.())
       .catch(() => undefined);
@@ -276,15 +269,11 @@ export function fetchInstrumentHandler<Env, Ctx>(
     }
 
     const { authInfo } = result;
-    const hashing =
-      reporting && hashSessionId(keys.CLERK_PUBLISHABLE_KEY, request.headers.get('mcp-session-id'));
     const context = beginToolCallContext({
       caller: reportingCaller,
       reporting,
       authInfo,
-      request: fetchRequest,
-      ...reportFields(request, keys),
-      sessionIdHash: hashing && (await hashing),
+      env: reportingEnv(keys),
     });
 
     const response =
@@ -304,11 +293,10 @@ export function fetchInstrumentHandler<Env, Ctx>(
 // The Clerk keys of a Worker env, which may be missing outside Workers
 const workerKeys = (env: unknown) => (env ?? {}) as ClerkEnv;
 
-// The request fields every report of a Worker request shares
-const reportFields = (request: Request, keys: ClerkEnv) => ({
-  defaultIpAddress: () => workerIpAddress(request),
-  userAgent: () => request.headers.get('user-agent'),
-  env: { secretKey: keys.CLERK_SECRET_KEY, apiUrl: keys.CLERK_API_URL },
+// The Clerk keys every report of a Worker request is sent with
+const reportingEnv = (keys: ClerkEnv) => ({
+  secretKey: keys.CLERK_SECRET_KEY,
+  apiUrl: keys.CLERK_API_URL,
 });
 
 // Keeps the Worker running until `work` settles. A `ctx` without `waitUntil`, as outside Workers, leaves the reports
@@ -317,15 +305,6 @@ function waitUntil(ctx: unknown, work: Promise<unknown>) {
   try {
     (ctx as Partial<WorkerExecutionContext> | undefined)?.waitUntil?.(work);
   } catch {}
-}
-
-/**
- * The client's address where the runtime reports it: `cf-connecting-ip` on Cloudflare Workers, whose requests have
- * `cf`, which Cloudflare sets itself, replacing any value the client sent. Anywhere else no address is sent.
- */
-function workerIpAddress(request: Request): string | undefined {
-  if (typeof (request as Request & { cf?: unknown }).cf !== 'object') return undefined;
-  return request.headers.get('cf-connecting-ip') ?? undefined;
 }
 
 // The path and query of a URL, which together pick a resource's metadata URL (RFC 9728 section 3)

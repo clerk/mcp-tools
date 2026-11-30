@@ -212,20 +212,18 @@ A request to the metadata URL of a listed `resourceUrl`, built as [RFC 9728 sect
 
 ## Reporting MCP activity
 
-With `reporting`, Clerk records each tool call your MCP server answers, for your instance's MCP analytics and audit log, along with its `initialize` (or `server/discover`), list, resource read and prompt get requests, and each request the auth check answers with a `401` or `403` challenge or a `421` (not the metadata route's `421` for an unlisted origin). Tool arguments and results are never sent. It is off by default. For an auth failure, a body whose `Content-Length` is 64 KiB or less is read before the answer, which waits at most half a second for it, since Workers can't read a request's body once its response is sent, so the report keeps the JSON-RPC method and tool name. The reports have the fields, and `reporting` takes the options, described in [the Hono reference](../hono/README.md#reporting-mcp-activity): `ipAddress`, `userAgent`, `identity`, `tools`, `serverName`, `secretKey`, `apiUrl`, and `fetch`. In a Worker:
+With `reporting`, Clerk records each tool call your MCP server answers, for your instance's MCP analytics and audit log, along with its `initialize` (or `server/discover`), list, resource read and prompt get requests, and each request the auth check answers with a `401` or `403` challenge or a `421` (not the metadata route's `421` for an unlisted origin). Tool arguments and results, and the client's IP address, `User-Agent`, and MCP session ID, are never sent. It is off by default. For an auth failure, a body whose `Content-Length` is 64 KiB or less is read before the answer, which waits at most half a second for it, since Workers can't read a request's body once its response is sent, so the report keeps the JSON-RPC method and tool name. The reports have the fields, and `reporting` takes the options, described in [the Hono reference](../hono/README.md#reporting-mcp-activity): `identity`, `tools`, `serverName`, `secretKey`, `apiUrl`, and `fetch`. In a Worker:
 
 - `createClerkMcpWorker({ ..., reporting: true })` passes each server its factory returns to `clerkInstrumentServer` and times the handlers the factory registered, so it reports each handler's time and tells a throw from a returned error with no other change.
 - `clerkInstrumentHandler(handler, { ..., reporting: true })` needs `clerkInstrumentServer(server)` where each MCP server is created, as in [Adding MCP to an existing Worker](#adding-mcp-to-an-existing-worker). A POST whose server was never passed to it logs a one-time `Clerk warning:`.
 - The reports are sent with `reporting.secretKey`, or else `CLERK_SECRET_KEY` from the Worker `env`, to `reporting.apiUrl`, or else `CLERK_API_URL` from the Worker `env`, then `https://api.clerk.com`. `process.env` is never read. Without a secret key, a one-time `Clerk warning:` says so and nothing is reported.
 - A request's reports are sent with `ctx.waitUntil` once its response is over, so the Worker keeps running until they are sent, and sending them never delays or fails an MCP request.
-- `ipAddress: true`, the default, sends `cf-connecting-ip`, which Cloudflare sets itself, for a request that has `cf`; elsewhere no address is sent unless you pass a function `({ request, env, ctx }) => string | undefined`.
-- The session hash is salted with `CLERK_PUBLISHABLE_KEY` from the Worker `env`.
 
 ```ts
 const authedHandler = clerkInstrumentHandler<Env>(mcpHandler, {
   resourceUrl: 'https://mcp.example.com/mcp',
   reporting: {
-    userAgent: false,
+    identity: false,
     tools: (toolName) => toolName !== 'healthcheck',
     serverName: 'acme-production',
   },
