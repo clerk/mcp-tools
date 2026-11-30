@@ -647,8 +647,9 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
           env: { secretKey: process.env.CLERK_SECRET_KEY, apiUrl: process.env.CLERK_API_URL },
         });
         // Sent as the response ends, as tool calls are, as well as on the reporter's timer and before Node.js exits.
-        // One request at a time sends, and the failures that arrive meanwhile go out in its next batch, so a burst of
-        // refused requests never makes a request to Clerk for each.
+        // One send runs at a time for each reporter, and the failures that arrive while it is in flight go out together
+        // in the next batch. Nothing holds them back to be batched, so refused requests that arrive one after another can
+        // each make a request to Clerk; the cap of 100 a minute for each secret key bounds them.
         res.once('close', () => void report.then((send) => send?.(0)).catch(() => undefined));
       }),
   );
