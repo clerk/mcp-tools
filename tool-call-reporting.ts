@@ -98,8 +98,9 @@ const reportingKeys: ReadonlySet<string> = new Set<keyof ReportingOptions>([
   'fetch',
 ]);
 
-// Each pattern and limit matches the validation of `POST /v1/mcp_events`, which rejects a whole batch for one
-// invalid field, so a value that would fail it is dropped here instead.
+// Each pattern and limit matches the validation of `POST /v1/mcp_events`, which drops an event with an invalid
+// field and counts it out of `accepted`, so a value that would fail it is left out here instead, and the rest of the
+// event is still recorded.
 const TOOL_NAME_PATTERN = /^[A-Za-z0-9_./-]{1,128}$/;
 const SERVER_NAME_PATTERN = /^[A-Za-z0-9 _.:@/-]{1,128}$/;
 const ERROR_CODE_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
@@ -116,11 +117,11 @@ const URI_SCHEME_PATTERN = /^[a-z][a-z0-9+.-]{0,31}$/;
 const MAX_ITEM_COUNT = 1_000_000;
 const MAX_ERROR_CODE_LENGTH = 64;
 const ID_PATTERN = /^[A-Za-z0-9_.:~-]{1,128}$/;
-// A Client Identifier URL (draft-ietf-oauth-client-id-metadata-document-03, section 3): printable ASCII, an https
-// URL with a host and a path other than `/`, without userinfo, a fragment, or a `.` or `..` path segment. It is
-// compared as a plain string, so it is sent as is, and its path is checked as sent, since `new URL` resolves dot
-// segments.
-const CLIENT_ID_URL_PATTERN = /^(?=[!-~]{1,512}$)https:\/\/[^/?#@\\]+\/[^#\\]*$/;
+// A Client Identifier URL (draft-ietf-oauth-client-id-metadata-document-03, section 3): printable ASCII other than
+// `'`, which the Backend API refuses, an https URL with a host and a path other than `/`, without userinfo, a
+// fragment, or a `.` or `..` path segment. It is compared as a plain string, so it is sent as is, and its path is
+// checked as sent, since `new URL` resolves dot segments.
+const CLIENT_ID_URL_PATTERN = /^(?=[!-&(-~]{1,512}$)https:\/\/[^/?#@\\]+\/[^#\\]*$/;
 const USER_ID_PATTERN = /^user_\w{27}$/;
 const ORG_ID_PATTERN = /^org_\w{27}$/;
 const MAX_USER_AGENT_LENGTH = 512;
