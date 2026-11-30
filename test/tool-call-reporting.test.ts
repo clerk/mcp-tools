@@ -2568,6 +2568,101 @@ describe.each<'hono' | 'next'>(['hono', 'next'])(
   },
 );
 
+describe('auth failure reports from clerkInstrumentHandler on hono, as Cloudflare Workers runs it', () => {
+  const TOOL_CALL = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'ping' },
+  });
+
+  // A body that arrives a little after the headers and, as on Workers, can no longer be read once the response
+  // has been sent
+  function workersRequest(contentLength: string | undefined, arrives = true) {
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({ start: (c) => void (controller = c) });
+    if (arrives) {
+      setTimeout(() => {
+        try {
+          controller.enqueue(new TextEncoder().encode(TOOL_CALL));
+          controller.close();
+        } catch {}
+      }, 20);
+    }
+    const init = authFailureInit(`Bearer ${REJECTED_TOKEN}`);
+    const headers = new Headers(init.headers);
+    if (contentLength !== undefined) headers.set('content-length', contentLength);
+    const responded = () => {
+      try {
+        controller.error(
+          new TypeError("Can't read from request stream after response has been sent."),
+        );
+      } catch {}
+    };
+    return { init: { ...init, headers, body, duplex: 'half' } as RequestInit, responded };
+  }
+
+  function app(sink: ReturnType<typeof reportSink>) {
+    return honoApp(sdkV2Handler(), {
+      clerkClient: rejectingClerkClient,
+      reporting: { fetch: sink.fetch, secretKey: SECRET_KEY },
+    } as Partial<honoAdapter.McpAuthOptions>);
+  }
+
+  test('read a small body before the answer, so the report keeps the method and tool name', async () => {
+    const sink = reportSink();
+    const served = app(sink);
+    const { init, responded } = workersRequest(String(TOOL_CALL.length));
+
+    const response = await served.fetch(RESOURCE_URL, init);
+    responded();
+    expect(response.status).toBe(401);
+    await served.settled();
+
+    expect(sink.events()).toEqual([
+      expect.objectContaining({
+        reason: 'invalid_token',
+        method: 'tools/call',
+        tool_name: 'ping',
+      }),
+    ]);
+  });
+
+  test('answer a small body that never arrives within a bounded wait, reporting it without the method', async () => {
+    const sink = reportSink();
+    const served = app(sink);
+    const { init, responded } = workersRequest('1024', false);
+
+    const startedAt = Date.now();
+    const response = await served.fetch(RESOURCE_URL, init);
+    responded();
+    expect(response.status).toBe(401);
+    expect(Date.now() - startedAt).toBeLessThan(2000);
+    await served.settled();
+
+    expect(sink.events()).toHaveLength(1);
+    expect(sink.events()[0]).toMatchObject({ reason: 'invalid_token' });
+    expect(sink.events()[0]).not.toHaveProperty('method');
+  });
+
+  test.each([
+    ['no Content-Length', undefined],
+    ['a Content-Length over 64 KiB', String(64 * 1024 + 1)],
+  ])('answer a body with %s without waiting for it', async (_, contentLength) => {
+    const sink = reportSink();
+    const served = app(sink);
+    const { init, responded } = workersRequest(contentLength, false);
+
+    const response = await served.fetch(RESOURCE_URL, init);
+    responded();
+    expect(response.status).toBe(401);
+    await served.settled();
+
+    expect(sink.events()).toHaveLength(1);
+    expect(sink.events()[0]).not.toHaveProperty('method');
+  });
+});
+
 const PUBLISHABLE_KEY_NAMES: Record<AuthFailureAdapter, string> = {
   hono: 'CLERK_PUBLISHABLE_KEY',
   express: 'CLERK_PUBLISHABLE_KEY',

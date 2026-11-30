@@ -390,14 +390,15 @@ export function mcpAuth(options: MiddlewareAuthOptions<Context>): MiddlewareHand
 
 /**
  * Verifies the request's token as `mcpAuth` does.
- * @param onFailure - Called with a 401, 403 or 421 as it is answered, for reporting. It must not wait for anything.
+ * @param onFailure - Called with a 401, 403 or 421 before it is answered, for reporting. The answer waits for the promise
+ * it returns, which must settle within a bounded time and never reject.
  * @returns The answer for a request that is not let through, or the auth info of one that is, also set as the
  * `mcpAuth` context variable: `undefined` for a request without a token that `publicAccess` let through
  */
 function honoAuthenticator(
   caller: string,
   options: MiddlewareAuthOptions<Context>,
-  onFailure?: (c: Context, answer: AuthFailureAnswer) => void,
+  onFailure?: (c: Context, answer: AuthFailureAnswer) => Promise<void> | void,
 ) {
   const authenticate = createBearerAuth(
     caller,
@@ -422,9 +423,9 @@ function honoAuthenticator(
     if (!result.ok) {
       if (result.failure) {
         c.set('mcpAuthFailure', result.failure);
-        // Reporting must never change, fail or delay the answer
+        // Reporting must never change or fail the answer, and delays it only by a bounded wait for a small body
         try {
-          onFailure?.(c, {
+          await onFailure?.(c, {
             failure: result.failure,
             status: result.status,
             authInfo: result.authInfo,
@@ -612,8 +613,7 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
     reporting &&
       ((c, answer) => {
         const keys = env<ClerkEnv>(c);
-        // `readJsonBody` takes its copy now, before the answer, and reads it afterwards, so the request is untouched
-        // and the answer never waits for the body
+        // `readJsonBody` takes its copy now, before the answer, so the request is untouched
         const body = c.req.raw.bodyUsed
           ? requestWithBody(c).then((request) =>
               readJsonBody(request, undefined, AUTH_FAILURE_BODY_LIMIT),
@@ -635,6 +635,7 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
         try {
           c.executionCtx.waitUntil(report);
         } catch {}
+        return untilSmallBodyRead(c, body);
       }),
   );
 
@@ -679,6 +680,31 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
       ended();
     });
   };
+}
+
+// How long a refused request's answer waits for a small body to arrive, for its report
+const AUTH_FAILURE_BODY_WAIT_MS = 500;
+
+/**
+ * Waits for the body of a refused request to be read, when its `Content-Length` says it is small enough to report, for at
+ * most `AUTH_FAILURE_BODY_WAIT_MS`. Cloudflare Workers refuse to read a request's body once its response has been
+ * sent, so a body read only afterwards would leave the report without its method and tool name. A body without a
+ * `Content-Length`, or too large to report, is still read afterwards, where the runtime allows it, so the answer never
+ * waits on a body that may never end.
+ */
+function untilSmallBodyRead(c: Context, body: Promise<unknown>): Promise<void> | undefined {
+  const length = c.req.header('content-length');
+  if (length === undefined || !/^\d+$/.test(length) || Number(length) > AUTH_FAILURE_BODY_LIMIT) {
+    return undefined;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    body.then(
+      () => undefined,
+      () => undefined,
+    ),
+    new Promise<void>((resolve) => (timer = setTimeout(resolve, AUTH_FAILURE_BODY_WAIT_MS))),
+  ]).finally(() => clearTimeout(timer));
 }
 
 // The `auth` that `mcp-handler` and other fetch handlers read the auth info from, as `withClerkMcpAuth` sets it
