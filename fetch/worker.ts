@@ -1,8 +1,10 @@
 import type { McpHttpHandler, McpServer } from '@modelcontextprotocol/server';
 
 import type { AuthInfo } from '../mcp-types';
-import type { ClerkEnv } from '../bearer-auth';
+import { type ClerkEnv, authorizationServerMetadataAnswer } from '../bearer-auth';
+import { methodAnswer } from '../discovery-response';
 import { clerkInstrumentServer, timeRegisteredHandlers } from '../instrument-server';
+import { metadataCorsHeaders } from '../server';
 import { isReportingOn } from '../tool-call-reporting';
 import {
   type McpAuthOptions,
@@ -122,8 +124,10 @@ const createClerkMcpWorkerCallForm =
  * `env` to every request of an isolate. That sharing is why the factory gets no `ctx`: the SDK passes it only the
  * request's auth info, and a side channel keyed on the request would break when the SDK clones it.
  *
- * The Worker owns every path it is routed: the metadata URL of each listed `resourceUrl` gets the metadata, and every
- * other path is the MCP endpoint. A Worker with other routes sends only those two URLs to it, or uses
+ * The Worker owns every path it is routed: the metadata URL of each listed `resourceUrl` gets the metadata,
+ * `/.well-known/oauth-authorization-server` the RFC 8414 authorization server metadata of the Clerk instance, as the
+ * other adapters' `authorizationServerMetadataHandler` serves it for clients that look for it on the MCP server's
+ * origin, and every other path is the MCP endpoint. A Worker with other routes sends only those two URLs to it, or uses
  * `clerkInstrumentHandler`.
  *
  * Browser-based MCP clients can reach it from any origin: an OPTIONS to the MCP endpoint gets the CORS preflight
@@ -231,6 +235,9 @@ export function createClerkMcpWorker<Env = ClerkEnv, Ctx = WorkerExecutionContex
       resourceUpdated: (uri) => publish({ kind: 'resource_updated', uri }),
     },
     fetch: async (request, env, ctx) => {
+      if (new URL(request.url).pathname === AUTHORIZATION_SERVER_METADATA_PATH) {
+        return authorizationServerMetadataResponse(request, env);
+      }
       // A preflight never carries the token, so it is answered before the auth check, and neither reported nor
       // passed to `onAuthFailure`. The metadata route answers its own.
       if (request.method === 'OPTIONS' && !isMetadataRequest(request.url)) {
@@ -239,6 +246,22 @@ export function createClerkMcpWorker<Env = ClerkEnv, Ctx = WorkerExecutionContex
       return withMcpCorsHeaders(await authedFetch(request, env, ctx));
     },
   };
+}
+
+const AUTHORIZATION_SERVER_METADATA_PATH = '/.well-known/oauth-authorization-server';
+
+/**
+ * The RFC 8414 authorization server metadata of the Clerk instance named by `CLERK_PUBLISHABLE_KEY` in the Worker env,
+ * fetched from its Frontend API, as `authorizationServerMetadataHandler` answers in the other adapters. An OPTIONS
+ * gets the CORS preflight and another method but GET and HEAD a 405, as on the protected resource metadata route.
+ */
+async function authorizationServerMetadataResponse(request: Request, env: unknown) {
+  const notServed = methodAnswer(request.method, metadataCorsHeaders);
+  if (notServed) return new Response(notServed.body, notServed);
+  const answer = await authorizationServerMetadataAnswer({
+    publishableKey: (env as ClerkEnv | undefined)?.CLERK_PUBLISHABLE_KEY,
+  });
+  return Response.json(answer.body, answer);
 }
 
 // What a browser-based MCP client reads from each answer: the challenge, and the 2025 session and protocol headers
