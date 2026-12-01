@@ -2730,3 +2730,106 @@ describe('cancelled tool calls', () => {
     expect(sink.calls()).toEqual([]);
   });
 });
+
+describe('A throttled reporter', () => {
+  const START = Date.parse('2026-01-01T00:00:00Z');
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  // A reporter whose first request is answered with `status` and `headers`, and every later one with a 202
+  function throttled(status: number, headers: Record<string, string> = {}) {
+    vi.useFakeTimers({ now: START });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const sink = reportSink();
+    sink.fetch.mockImplementationOnce(async () => new Response(null, { status, headers }));
+    const reporter = createReporter(
+      'clerkInstrumentHandler',
+      createBackendApiClient('clerkInstrumentHandler', {
+        secretKey: SECRET_KEY,
+        fetch: sink.fetch,
+      }),
+    );
+    const enqueue = (toolName: string) =>
+      reporter.enqueue({
+        type: 'tool_call',
+        occurred_at: Date.now(),
+        tool_name: toolName,
+        status: 'success',
+        duration_ms: 1,
+      });
+    const report = async (toolName: string) => {
+      enqueue(toolName);
+      await reporter.flush();
+    };
+    // Sends nothing until `ms` after the first request was answered, then sends again
+    const expectPause = async (ms: number) => {
+      await report('rejected');
+      vi.setSystemTime(START + ms - 1);
+      await report('during');
+      expect(sink.fetch).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(START + ms);
+      await report('after');
+      expect(sink.fetch).toHaveBeenCalledTimes(2);
+      expect(sink.calls().map((call) => call.tool_name)).toEqual(['after']);
+    };
+    return { sink, reporter, enqueue, report, expectPause };
+  }
+
+  test('sends nothing for the seconds a 429 asks, then resumes', async () => {
+    await throttled(429, { 'retry-after': '120' }).expectPause(120_000);
+  });
+
+  test.each([
+    ['an HTTP date', 429, 'Thu, 01 Jan 2026 00:02:00 GMT', 120_000],
+    ['an RFC 850 date', 429, 'Thursday, 01-Jan-26 00:02:00 GMT', 120_000],
+    ['an asctime date', 429, 'Thu Jan  1 00:02:00 2026', 120_000],
+    ['a missing Retry-After', 429, undefined, 60_000],
+    ['an unparsable Retry-After', 429, '1.5', 60_000],
+    ['more than an hour of seconds', 429, '86400', 3_600_000],
+    ['a date more than an hour away', 429, 'Fri, 02 Jan 2026 00:00:00 GMT', 3_600_000],
+    ['a 503 with Retry-After', 503, '30', 30_000],
+    ['a 403', 403, undefined, 300_000],
+  ])('waits out %s', async (_, status, retryAfter, ms) => {
+    const headers: Record<string, string> = retryAfter ? { 'retry-after': retryAfter } : {};
+
+    await throttled(status, headers).expectPause(ms);
+  });
+
+  test.each([400, 401, 500, 502, 503])('keeps sending after a %i', async (status) => {
+    const { sink, report } = throttled(status);
+
+    await report('rejected');
+    await report('next');
+
+    expect(sink.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  test('sends no burst when the wait ends, having dropped what was waiting and what came', async () => {
+    const { sink, reporter, enqueue, report } = throttled(202);
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    sink.fetch.mockReset();
+    sink.fetch.mockImplementation(async () => {
+      await answered;
+      return new Response(null, { status: 429, headers: { 'retry-after': '60' } });
+    });
+    // Ten batches in flight, and more waiting behind them
+    for (let i = 0; i < 1500; i++) enqueue(`waiting_${i}`);
+    expect(sink.fetch).toHaveBeenCalledTimes(10);
+    expect(reporter.pending()).toBeGreaterThan(0);
+
+    answer();
+    await vi.advanceTimersByTimeAsync(1_000);
+    for (let i = 0; i < 1500; i++) enqueue('during');
+    expect(reporter.pending()).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sink.fetch).toHaveBeenCalledTimes(10);
+    await report('after');
+    expect(sink.fetch).toHaveBeenCalledTimes(11);
+    expect(String(sink.fetch.mock.lastCall![1]?.body)).not.toMatch(/waiting_|during/);
+  });
+});
