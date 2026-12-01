@@ -121,6 +121,12 @@ const MAX_QUEUED_AUTH_FAILURES = 100;
 const MAX_AUTH_FAILURES_PER_WINDOW = 100;
 const AUTH_FAILURE_WINDOW_MS = 60 * 1000;
 const MAX_IN_FLIGHT = 10;
+// How long a reporter stops sending when the Backend API throttles it without saying for how long, and the longest it
+// will stop when it does say
+const DEFAULT_RETRY_AFTER_MS = 60 * 1000;
+const MAX_RETRY_AFTER_MS = 60 * 60 * 1000;
+// A 403 rarely changes from one request to the next, but can once MCP analytics is enabled for the instance
+const FORBIDDEN_PAUSE_MS = 5 * 60 * 1000;
 // The Backend API answers 403 to an instance that MCP analytics is not enabled for
 const STATUS_HINTS: Partial<Record<number, string>> = {
   401: '. Check the secret key',
@@ -720,6 +726,24 @@ function requestDetails(
   return details;
 }
 
+// How long to stop sending after an answer, or `undefined` to keep sending. `Retry-After` is a number of seconds or an
+// HTTP date (RFC 9110 section 10.2.3). The shape is checked first, since `Date.parse` reads a date in a value like
+// `1.5`, and an asctime date, which names no zone, is in GMT.
+function pauseMs(response: Response): number | undefined {
+  if (response.status === 403) return FORBIDDEN_PAUSE_MS;
+  const retryAfter = response.headers.get('retry-after')?.trim();
+  if (response.status !== 429 && (response.status !== 503 || retryAfter === undefined)) {
+    return undefined;
+  }
+  let ms = NaN;
+  if (/^\d+$/.test(retryAfter ?? '')) {
+    ms = Number(retryAfter) * 1000;
+  } else if (/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,? /.test(retryAfter ?? '')) {
+    ms = Date.parse(retryAfter!.endsWith('GMT') ? retryAfter! : `${retryAfter} GMT`) - Date.now();
+  }
+  return Number.isNaN(ms) ? DEFAULT_RETRY_AFTER_MS : Math.min(ms, MAX_RETRY_AFTER_MS);
+}
+
 type Reporter = {
   enqueue(event: McpEvent): void;
   flush(): Promise<void>;
@@ -781,12 +805,26 @@ export function createReporter(
   let authWindowStart = 0;
   let authWindowCount = 0;
   let draining: Promise<void> | undefined;
+  let pausedUntil = 0;
   const pending = () => queue.length + authFailures.length;
+  const paused = () => Date.now() < pausedUntil;
+
+  // Drops what is waiting, and `enqueue` drops what comes until the time is up: events held until then would all be
+  // sent at once, to an API that asked for less
+  function pause(ms: number) {
+    pausedUntil = Math.max(pausedUntil, Date.now() + ms);
+    if (!paused()) return;
+    queue.length = 0;
+    authFailures.length = 0;
+    queueBytes = 0;
+  }
 
   async function send(batch: McpEvent[]) {
     try {
       const response = await client.post(EVENTS_PATH, { sdk: SDK, events: batch });
       if (!response.ok) {
+        const ms = pauseMs(response);
+        if (ms !== undefined) pause(ms);
         await response.body?.cancel().catch(() => undefined);
         warnOnce(
           `status-${response.status}`,
@@ -879,6 +917,7 @@ export function createReporter(
 
   const reporter: Reporter = {
     enqueue(event) {
+      if (paused()) return;
       const queued = { event, bytes: encoder.encode(JSON.stringify(event)).length + 1 };
       // Every field is held to a length the Backend API accepts, so no event should get here, but one that would make a
       // body too large alone is dropped, since the Backend API would refuse its batch whole
