@@ -125,12 +125,12 @@ const MAX_IN_FLIGHT = 10;
 // will stop when it does say
 const DEFAULT_RETRY_AFTER_MS = 60 * 1000;
 const MAX_RETRY_AFTER_MS = 60 * 60 * 1000;
-// A 403 rarely changes from one request to the next, but can once MCP analytics is enabled for the instance
-const FORBIDDEN_PAUSE_MS = 5 * 60 * 1000;
-// The Backend API answers 403 to an instance that MCP analytics is not enabled for
+// The ingest endpoint can refuse reports with a 403 or 404 when MCP analytics is not enabled for the instance
+const INGEST_DENIAL_PAUSE_MS = 5 * 60 * 1000;
 const STATUS_HINTS: Partial<Record<number, string>> = {
   401: '. Check the secret key',
   403: '. MCP analytics may not be enabled for this instance',
+  404: '. The MCP events endpoint may be unavailable, or MCP analytics may not be enabled for this instance',
 };
 const FLUSH_DELAY_MS = 1000;
 const SDK = { name: '@clerk/mcp-tools', version };
@@ -730,7 +730,7 @@ function requestDetails(
 // HTTP date (RFC 9110 section 10.2.3). The shape is checked first, since `Date.parse` reads a date in a value like
 // `1.5`, and an asctime date, which names no zone, is in GMT.
 function pauseMs(response: Response): number | undefined {
-  if (response.status === 403) return FORBIDDEN_PAUSE_MS;
+  if (response.status === 403 || response.status === 404) return INGEST_DENIAL_PAUSE_MS;
   const retryAfter = response.headers.get('retry-after')?.trim();
   if (response.status !== 429 && (response.status !== 503 || retryAfter === undefined)) {
     return undefined;
