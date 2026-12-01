@@ -1856,6 +1856,10 @@ describe('tool call reports', () => {
   test.each([
     [401, '. Check the secret key'],
     [403, '. MCP analytics may not be enabled for this instance'],
+    [
+      404,
+      '. The MCP events endpoint may be unavailable, or MCP analytics may not be enabled for this instance',
+    ],
     [413, ''],
     [429, ''],
     [500, ''],
@@ -2794,6 +2798,7 @@ describe('A throttled reporter', () => {
     ['a date more than an hour away', 429, 'Fri, 02 Jan 2026 00:00:00 GMT', 3_600_000],
     ['a 503 with Retry-After', 503, '30', 30_000],
     ['a 403', 403, undefined, 300_000],
+    ['a 404', 404, undefined, 300_000],
   ])('waits out %s', async (_, status, retryAfter, ms) => {
     const headers: Record<string, string> = retryAfter ? { 'retry-after': retryAfter } : {};
 
