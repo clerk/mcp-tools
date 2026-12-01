@@ -1927,7 +1927,7 @@ describe('tool call reports', () => {
 
   test('warn once when the Backend API accepts fewer events than were sent', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const sink = reportSink(202, 0);
+    const sink = reportSink(202, 1);
     const context = beginToolCallContext({
       caller: 'clerkInstrumentHandler',
       reporting: resolveReporting('clerkInstrumentHandler', {
@@ -1940,12 +1940,14 @@ describe('tool call reports', () => {
 
     for (let i = 0; i < 2; i++) {
       context.startToolCall('ping', undefined)!({ status: 'success' });
+      context.startToolCall('pong', undefined)!({ status: 'success' });
       await context.flush();
     }
 
+    expect(sink.bodies.map(({ events }) => events.length)).toEqual([2, 2]);
     expect(warn.mock.calls).toEqual([
       [
-        'Clerk warning: clerkInstrumentHandler sent 1 MCP events to Clerk, which accepted 0. Events more than 24 hours old or ahead of the clock are dropped, so check the server clock',
+        'Clerk warning: clerkInstrumentHandler sent 2 MCP events to Clerk, which accepted 1. Clerk may drop events with timestamps outside the accepted window or with invalid or unsupported fields. Check the server clock and whether an SDK update is available',
       ],
     ]);
   });
