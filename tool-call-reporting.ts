@@ -836,7 +836,7 @@ export function createReporter(
       if (accepted !== undefined && accepted < batch.length) {
         warnOnce(
           'partially-accepted',
-          `Clerk warning: ${caller} sent ${batch.length} MCP events to Clerk, which accepted ${accepted}. Events more than 24 hours old or ahead of the clock are dropped, so check the server clock`,
+          `Clerk warning: ${caller} sent ${batch.length} MCP events to Clerk, which accepted ${accepted}. Clerk may drop events with timestamps outside the accepted window or with invalid or unsupported fields. Check the server clock and whether an SDK update is available`,
         );
       }
     } catch (error) {
