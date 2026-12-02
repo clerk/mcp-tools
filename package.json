@@ -23,6 +23,7 @@
   "files": [
     "dist",
     "express/README.md",
+    "fastify/README.md",
     "hono/README.md",
     "next/README.md",
     "CHANGELOG.md",
@@ -66,6 +67,11 @@
       "import": "./dist/hono/index.mjs",
       "default": "./dist/hono/index.mjs"
     },
+    "./fastify": {
+      "types": "./dist/fastify/index.d.mts",
+      "import": "./dist/fastify/index.mjs",
+      "default": "./dist/fastify/index.mjs"
+    },
     "./stores/fs": {
       "types": "./dist/stores/fs.d.mts",
       "import": "./dist/stores/fs.mjs",
@@ -107,11 +113,16 @@
     "typecheck": "tsc --noEmit",
     "version-packages": "changeset version && pnpm install --lockfile-only --engine-strict=false"
   },
+  "dependencies": {
+    "fastify-plugin": "^5.1.0"
+  },
   "devDependencies": {
     "@changesets/cli": "^2.29.4",
     "@clerk/backend": "^3.19.0",
     "@clerk/express": "^2.1.70",
+    "@clerk/fastify": "^3.1.110",
     "@clerk/nextjs": "^7.9.5",
+    "@fastify/formbody": "^8.0.2",
     "@modelcontextprotocol/sdk": "^1.32.0",
     "@modelcontextprotocol/server": "2.4.0",
     "@types/better-sqlite3": "^7.6.13",
@@ -122,6 +133,7 @@
     "ajv-formats": "^3.0.1",
     "better-sqlite3": "^11.10.0",
     "express": "^5",
+    "fastify": "^5.12.8",
     "hono": "^4.12.14",
     "mcp-handler": "^2.3.1",
     "next": "^15.5.15",
@@ -137,11 +149,13 @@
   "peerDependencies": {
     "@clerk/backend": "^3.19.0",
     "@clerk/express": "^2.1.70",
+    "@clerk/fastify": "^3.1.110",
     "@clerk/nextjs": "^7.9.5",
     "@modelcontextprotocol/sdk": "^1.32.0",
     "@modelcontextprotocol/server": "^2.3.0",
     "better-sqlite3": "^8.7.0",
     "express": "^5.0.0",
+    "fastify": "^5.0.0",
     "hono": "^4.0.0",
     "mcp-handler": "^2.0.0",
     "next": "^15.2.8 || ^15.3.8 || ^15.4.10 || ^15.5.9 || ^15.6.0-0 || ^16.0.10 || ^16.1.0-0",
@@ -154,6 +168,9 @@
       "optional": true
     },
     "@clerk/express": {
+      "optional": true
+    },
+    "@clerk/fastify": {
       "optional": true
     },
     "@clerk/nextjs": {
@@ -169,6 +186,9 @@
       "optional": true
     },
     "express": {
+      "optional": true
+    },
+    "fastify": {
       "optional": true
     },
     "hono": {

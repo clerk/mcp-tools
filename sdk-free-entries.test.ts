@@ -124,9 +124,13 @@ vi.mock('@clerk/express', () => {
   clerkLoads.push('@clerk/express');
   throw new Error('Cannot find package @clerk/express');
 });
+vi.mock('@clerk/fastify', () => {
+  clerkLoads.push('@clerk/fastify');
+  throw new Error('Cannot find package @clerk/fastify');
+});
 
 describe('the adapter entry points without Clerk packages', () => {
-  test.each(['hono/index.ts', 'next/index.ts', 'express/index.ts'])(
+  test.each(['hono/index.ts', 'next/index.ts', 'express/index.ts', 'fastify/index.ts'])(
     '%s has no top-level runtime import from a Clerk package',
     (entry) => {
       expect(runtimeClerkImports(entry)).toEqual([]);
@@ -164,6 +168,36 @@ describe('the adapter entry points without Clerk packages', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ clientId: 'client-1' });
     expect(clerkLoads).toEqual([]);
+  });
+
+  test('loads and authenticates with the Fastify plugin without loading a Clerk package', async () => {
+    const { default: Fastify } = await import('fastify');
+    const { mcpAuthPlugin } = await import('./fastify/index');
+    const app = Fastify({ logger: false });
+    app.register(mcpAuthPlugin, {
+      verifyToken: async (token) => ({
+        token,
+        clientId: 'client-1',
+        scopes: [],
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      }),
+      routes: ['/mcp'],
+      discovery: false,
+    });
+    app.post('/mcp', (request) => ({ clientId: request.mcpAuth?.clientId }));
+
+    try {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/mcp',
+        headers: { Authorization: 'Bearer token-1' },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ clientId: 'client-1' });
+      expect(clerkLoads).toEqual([]);
+    } finally {
+      await app.close();
+    }
   });
 
   test('serves a Server Card with serverCardHandler without loading a Clerk package', async () => {

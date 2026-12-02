@@ -28,6 +28,7 @@ This library has tools for both of these parties, so step one is to be clear on 
 For detailed implementation guides and examples specific to your framework, see:
 
 - **[Express.js Integration](./express/README.md)** - Complete guide for building MCP servers with Express.js
+- **[Fastify Integration](./fastify/README.md)** - Complete guide for building MCP servers with Fastify
 - **[Hono Integration](./hono/README.md)** - Complete guide for building MCP servers with Hono and edge runtimes
 - **[Next.js Integration](./next/README.md)** - Complete guide for building both MCP servers and clients with Next.js
 
@@ -42,7 +43,7 @@ Upgrading from 0.9.x? Every entry point was renamed in 1.0.0, with no deprecated
 
 ### Guide: building a server
 
-If you are building a server that you'd like to introduce MCP support for, you will want to use the `@clerk/mcp-tools/server` import path. With Express, Hono, or Next.js, import from that framework's subpath instead (`@clerk/mcp-tools/express`, `@clerk/mcp-tools/hono`, or `@clerk/mcp-tools/next`): each one exports everything in `@clerk/mcp-tools/server` too.
+If you are building a server that you'd like to introduce MCP support for, you will want to use the `@clerk/mcp-tools/server` import path. With Express, Fastify, Hono, or Next.js, import from that framework's subpath instead (`@clerk/mcp-tools/express`, `@clerk/mcp-tools/fastify`, `@clerk/mcp-tools/hono`, or `@clerk/mcp-tools/next`): each one exports everything in `@clerk/mcp-tools/server` too.
 
 #### Protected resource metadata
 
@@ -76,6 +77,7 @@ const result = generateProtectedResourceMetadata({
 For framework-specific implementations of protected resource metadata handlers, see:
 
 - [Express.js implementation](./express/README.md#protected-resource-metadata)
+- [Fastify implementation](./fastify/README.md#protected-resource-metadata)
 - [Hono implementation](./hono/README.md)
 - [Next.js implementation](./next/README.md#protectedresourcemetadatahandler)
 
@@ -97,6 +99,7 @@ const result = await fetchAuthorizationServerMetadata({
 For framework-specific implementations, see:
 
 - [Express.js implementation](./express/README.md#authorizationservermetadatahandler)
+- [Fastify implementation](./fastify/README.md#authorizationservermetadatahandler)
 - [Hono implementation](./hono/README.md#authorizationservermetadatahandler)
 - [Next.js implementation](./next/README.md#authorizationservermetadatahandler)
 
@@ -106,7 +109,7 @@ For framework-specific implementations, see:
 
 A [Server Card](https://github.com/modelcontextprotocol/ext-server-card) is a public JSON document that tells an MCP client what your server is and where to connect, before it connects or signs in. Server Cards are a draft MCP extension, and this API follows it as pinned at commit `526201b`. Publishing a card does not mean every MCP host will find or use it.
 
-`generateServerCard` builds a card from a supported subset of the extension, and each adapter's `serverCardHandler` serves one (Hono, Express, and Next.js):
+`generateServerCard` builds a card from a supported subset of the extension, and each adapter's `serverCardHandler` serves one (Fastify, Hono, Express, and Next.js):
 
 - **Required:** `name`, in reverse-DNS form with one slash, such as `com.example/weather`; `version`, one version such as `1.2.0` in 1 to 255 Unicode code points, not a range; and a `description` of 1 to 100 characters.
 - **Optional:** `title`, `websiteUrl`, `icons`, `repository`, and `_meta`. HTTP URLs in `websiteUrl`, `icons[].src`, and `repository.url` must not contain a username or password; website fragments remain allowed. If supplied, `repository.subfolder` must be a nonempty clean relative path from the repository root, such as `packages/server`: no URL scheme, absolute path, backslashes, leading or trailing `/`, empty segments, or `.` or `..` segments. Each `_meta` key needs a namespace of your own, such as `com.example/tier` (MCP 2025-11-25 reserves prefixes whose second label is `modelcontextprotocol` or `mcp`, such as `io.modelcontextprotocol/` and `dev.mcp/`; the older forward-DNS forms in the pinned Server Card schema, such as `modelcontextprotocol.io/` and `mcp.dev/`, are rejected too, labels compared without case; `com.example.mcp/` is not reserved), and each value must be JSON.
@@ -137,6 +140,7 @@ Header precedence depends on the adapter. Hono sends the handler's own `ETag`, `
 For framework-specific implementations, see:
 
 - [Express.js implementation](./express/README.md#servercardhandler)
+- [Fastify implementation](./fastify/README.md#servercardhandler)
 - [Hono implementation](./hono/README.md#servercardhandleroptions)
 - [Next.js implementation](./next/README.md#servercardhandleroptions)
 
@@ -146,7 +150,7 @@ For framework-specific implementations, see:
 
 An [AI Catalog](https://github.com/Agent-Card/ai-catalog) is a public JSON document, at `/.well-known/ard.json` and `/.well-known/ai-catalog.json`, that lists a domain's AI artifacts so a client can find its MCP servers and then read their Server Cards. It is a separate specification from Server Cards, and this API follows the [v0.9 release candidate pinned at commit `19208af` (#141)](https://github.com/Agent-Card/ai-catalog/blob/19208af/specification/ai-catalog.md), not the final v1.0 specification. The RC uses `specVersion: "0.9"`; `"1.0"` is reserved for the final specification. Its version-handling guidance says consumers SHOULD reject a catalog with a higher major version they do not support; this generator always emits `0.9`. Publishing a catalog does not mean every MCP host will find or use it.
 
-`generateAICatalog` builds a minimal (Level 1) catalog that links to Server Cards, and each adapter's `aiCatalogHandler` serves one (Hono, Express, and Next.js):
+`generateAICatalog` builds a minimal (Level 1) catalog that links to Server Cards, and each adapter's `aiCatalogHandler` serves one (Fastify, Hono, Express, and Next.js):
 
 - **Required:** `entries`, a list of `{ identifier, displayName, url }`, one for each Server Card. It may be empty, as the specification allows, for a domain that lists no servers yet.
 - **Optional:** an entry's `trustManifest`, `{ identity, identityType?, attestations? }`, the [ARD](https://agenticresourcediscovery.org/spec) v0.91 trust manifest. Omitted, the entry carries no trust data.
@@ -183,6 +187,7 @@ The handlers answer as the Server Card handlers do, with the catalog's media typ
 For framework-specific implementations, see:
 
 - [Express.js implementation](./express/README.md#aicataloghandler)
+- [Fastify implementation](./fastify/README.md#aicataloghandler)
 - [Hono implementation](./hono/README.md#aicataloghandleroptions)
 - [Next.js implementation](./next/README.md#aicataloghandleroptions)
 
@@ -191,6 +196,7 @@ For framework-specific implementations, see:
 To create an MCP endpoint that handles the actual MCP protocol communication, you'll need to use framework-specific adapters, since each framework has its own way of handling request and response objects, which are critical parts of implementing the MCP protocol:
 
 - **Express.js**: Use the `streamableHttpHandler` from `@clerk/mcp-tools/express` - see [Express.js guide](./express/README.md#mcp-request-handler)
+- **Fastify**: Use the `mcpAuthPlugin` and `streamableHttpHandler` from `@clerk/mcp-tools/fastify` - see [Fastify guide](./fastify/README.md)
 - **Hono**: Use the `streamableHttpHandler` from `@clerk/mcp-tools/hono` - see [Hono guide](./hono/README.md)
 - **Next.js**: Use Vercel's `mcp-handler` with `withClerkMcpAuth` from `@clerk/mcp-tools/next` - see [Next.js guide](./next/README.md#building-an-mcp-server)
 
@@ -1096,5 +1102,6 @@ Needs `zod` in your app's own dependencies; see [Collecting feedback from agents
 For framework-specific utilities and handlers, see:
 
 - **Express.js**: See [Express.js reference documentation](./express/README.md)
+- **Fastify**: See [Fastify reference documentation](./fastify/README.md)
 - **Hono**: See [Hono reference documentation](./hono/README.md)
 - **Next.js**: See [Next.js reference documentation](./next/README.md)
