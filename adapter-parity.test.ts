@@ -1,11 +1,15 @@
-// Rules the Express, Hono, and Next.js adapters must apply the same way, run against all three.
+// Rules the Express, Fastify, Hono, and Next.js adapters must apply the same way, run against all four.
 import express from 'express';
+import Fastify, { type FastifyInstance, type RouteHandlerMethod } from 'fastify';
+import formbody from '@fastify/formbody';
+import { createServer as createTcpServer } from 'node:net';
 import { Hono, type MiddlewareHandler } from 'hono';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 // Every adapter's default Clerk client, which an entry point given its own clerkClient must not use
 const defaultClient = vi.hoisted(() => ({ authenticateRequest: vi.fn() }));
 vi.mock('@clerk/express', () => ({ clerkClient: defaultClient }));
+vi.mock('@clerk/fastify', () => ({ clerkClient: defaultClient }));
 vi.mock('@clerk/backend', () => ({ createClerkClient: () => defaultClient }));
 vi.mock('@clerk/nextjs/server', () => ({ clerkClient: async () => defaultClient }));
 
@@ -17,6 +21,7 @@ import { type McpAuthFailure, McpTokenVerificationError, toClerkAuthInfo } from 
 import { resourceMetadataUrlFor } from './bearer-auth';
 import { CREATE_BROWSER_SESSION_TOOL_NAME } from './create-browser-session';
 import * as expressAdapter from './express';
+import * as fastifyAdapter from './fastify';
 import * as honoAdapter from './hono';
 import * as nextAdapter from './next';
 
@@ -36,12 +41,22 @@ afterEach(() => {
   defaultClient.authenticateRequest.mockClear();
 });
 
-type Adapter = 'express' | 'hono' | 'next';
-const adapterModules = { express: expressAdapter, hono: honoAdapter, next: nextAdapter };
+type Adapter = 'express' | 'fastify' | 'hono' | 'next';
+const adapterModules = {
+  express: expressAdapter,
+  fastify: fastifyAdapter,
+  hono: honoAdapter,
+  next: nextAdapter,
+};
 const adapterNames = Object.keys(adapterModules) as Adapter[];
 
-/** An Express app, or the fetch handler of a Hono app or Next.js route. */
-type App = express.Express | ((request: Request) => Response | Promise<Response>);
+/** A framework app, a Fastify app factory that needs its bound origin, or a fetch handler. */
+type FastifyAppFactory = { create(baseUrl: string): FastifyInstance };
+type App =
+  | express.Express
+  | FastifyInstance
+  | FastifyAppFactory
+  | ((request: Request) => Response | Promise<Response>);
 
 type Init = {
   method?: string;
@@ -89,15 +104,75 @@ async function read(res: Response, seenOrigin: string): Promise<Answer> {
 
 /** Sends one request to `path` on `app`. */
 async function serve(app: App, path: string, init: Init = {}): Promise<Answer> {
-  if (!('listen' in app)) {
+  if (isFetchHandler(app)) {
     return read(await app(new Request(`${origin}${path}`, requestInit(init))), origin);
   }
-  return withListening(app, async (local) =>
+  return withAppServer(app, async (local) =>
     read(
       await fetch(`${local}${path}`, { ...requestInit(init), signal: AbortSignal.timeout(5000) }),
       local,
     ),
   );
+}
+
+function isFastifyAppFactory(app: App): app is FastifyAppFactory {
+  return typeof app === 'object' && app !== null && 'create' in app;
+}
+
+function isFastifyInstance(app: App): app is FastifyInstance {
+  return typeof app === 'object' && app !== null && 'inject' in app && 'server' in app;
+}
+
+function isFetchHandler(app: App): app is (request: Request) => Response | Promise<Response> {
+  return typeof app === 'function' && !('listen' in app);
+}
+
+function isExpressApp(app: App): app is express.Express {
+  return typeof app === 'function' && 'listen' in app;
+}
+
+async function withAppServer<T>(app: App, fn: (baseUrl: string) => Promise<T>): Promise<T> {
+  if (isFastifyAppFactory(app)) return withFastifyFactory(app, fn);
+  if (isFastifyInstance(app)) return withFastifyListening(app, fn);
+  if (isExpressApp(app)) return withListening(app, fn);
+  throw new Error('Expected a listening framework app');
+}
+
+async function freePort(): Promise<number> {
+  const server = createTcpServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
+  await new Promise<void>((resolve, reject) =>
+    server.close((error) => (error ? reject(error) : resolve())),
+  );
+  return address.port;
+}
+
+async function withFastifyListening<T>(
+  app: FastifyInstance,
+  fn: (baseUrl: string) => Promise<T>,
+  port = 0,
+) {
+  const baseUrl = await app.listen({ port, host: '127.0.0.1' });
+  try {
+    return await fn(baseUrl);
+  } finally {
+    app.server.closeAllConnections();
+    await app.close();
+  }
+}
+
+async function withFastifyFactory<T>(
+  factory: FastifyAppFactory,
+  fn: (baseUrl: string) => Promise<T>,
+) {
+  const port = await freePort();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  return withFastifyListening(factory.create(baseUrl), fn, port);
 }
 
 /** Options, or a function that makes them from the origin the app sees, for options that list that origin. */
@@ -142,6 +217,29 @@ const authApps: [Adapter, (options: Options) => App][] = [
     },
   ],
   [
+    'fastify',
+    (options) => ({
+      create(baseUrl) {
+        const app = Fastify({ logger: false, bodyLimit: 2 * 1024 * 1024 });
+        app.register(formbody);
+        app.register(fastifyAdapter.mcpAuthPlugin, {
+          ...at(options, baseUrl),
+          routes: ['/mcp'],
+        } as fastifyAdapter.McpAuthPluginOptions);
+        app.all(
+          '/mcp',
+          async (request) =>
+            ({
+              reached: true,
+              auth: request.mcpAuth ?? null,
+              body: request.body ?? null,
+            }) satisfies Reached,
+        );
+        return app;
+      },
+    }),
+  ],
+  [
     'hono',
     (options) => {
       // No `app.onError`: Hono's default handler answers with the error's `getResponse()`
@@ -175,46 +273,90 @@ const authApps: [Adapter, (options: Options) => App][] = [
   ],
 ];
 
+async function expectAdapterSetupError(
+  name: Adapter,
+  mount: (options: Options) => App,
+  options: object,
+  message: string,
+) {
+  if (name !== 'fastify') {
+    expect(() => mount(options)).toThrow(message);
+    return;
+  }
+  const app = mount(options);
+  if (!isFastifyAppFactory(app)) throw new Error('Expected a Fastify app factory');
+  const fastify = app.create(origin);
+  try {
+    await expect(fastify.ready()).rejects.toThrow(message);
+  } finally {
+    await fastify.close().catch(() => undefined);
+  }
+}
+
+async function expectAdapterSetupSuccess(
+  name: Adapter,
+  mount: (options: Options) => App,
+  options: object,
+) {
+  if (name !== 'fastify') {
+    expect(() => mount(options)).not.toThrow();
+    return;
+  }
+  const app = mount(options);
+  if (!isFastifyAppFactory(app)) throw new Error('Expected a Fastify app factory');
+  const fastify = app.create(origin);
+  await fastify.ready();
+  await fastify.close();
+}
+
 describe.each(authApps)('%s auth option validation', (name, mount) => {
   const caller = name === 'next' ? 'withClerkMcpAuth' : 'mcpAuth';
 
   test.each(['requiredScope', 'unknownOption', 'properties'])(
     'rejects the unknown option %s at setup',
-    (key) => {
-      expect(() => mount({ resourceUrl: origin, [key]: [] })).toThrow(
+    async (key) => {
+      await expectAdapterSetupError(
+        name,
+        mount,
+        { resourceUrl: origin, [key]: [] },
         `Clerk error: ${caller} has no ${key} option`,
       );
     },
   );
 
-  test('rejects clerkClient together with verifyToken at setup', () => {
-    expect(() =>
-      mount({ resourceUrl: origin, clerkClient: defaultClient, verifyToken: vi.fn() }),
-    ).toThrow(`Clerk error: ${caller} cannot set both clerkClient and verifyToken`);
+  test('rejects clerkClient together with verifyToken at setup', async () => {
+    await expectAdapterSetupError(
+      name,
+      mount,
+      { resourceUrl: origin, clerkClient: defaultClient, verifyToken: vi.fn() },
+      `Clerk error: ${caller} cannot set both clerkClient and verifyToken`,
+    );
   });
 
   test.each([
     ['Clerk', { clerkClient: defaultClient }],
     ['custom', { verifyToken: vi.fn() }],
-  ])('accepts every shared option with the %s verifier', (_branch, verifier) => {
-    expect(() =>
-      mount({
-        resourceUrl: origin,
-        requiredScopes: ['profile'],
-        challengeScopes: ['email'],
-        publicAccess: { methods: ['initialize'] },
-        ...verifier,
-      }),
-    ).not.toThrow();
+  ])('accepts every shared option with the %s verifier', async (_branch, verifier) => {
+    await expectAdapterSetupSuccess(name, mount, {
+      resourceUrl: origin,
+      requiredScopes: ['profile'],
+      challengeScopes: ['email'],
+      publicAccess: { methods: ['initialize'] },
+      ...verifier,
+    });
   });
 
-  test('accepts onAuthFailure only in Next.js', () => {
-    const setup = () => mount({ resourceUrl: origin, onAuthFailure: vi.fn() });
+  test('accepts onAuthFailure only in Next.js', async () => {
     if (name === 'next') {
-      expect(setup).not.toThrow();
+      await expectAdapterSetupSuccess(name, mount, { resourceUrl: origin, onAuthFailure: vi.fn() });
       return;
     }
-    expect(setup).toThrow(`Clerk error: ${caller} has no onAuthFailure option`);
+    await expectAdapterSetupError(
+      name,
+      mount,
+      { resourceUrl: origin, onAuthFailure: vi.fn() },
+      `Clerk error: ${caller} has no onAuthFailure option`,
+    );
   });
 });
 
@@ -238,6 +380,30 @@ const protectedResourceApps: [Adapter, (options?: Options) => App][] = [
         ),
       );
       return app;
+    },
+  ],
+  [
+    'fastify',
+    (options = {}) => {
+      const configured =
+        typeof options === 'function'
+          ? undefined
+          : fastifyAdapter.protectedResourceMetadataHandler(
+              options as fastifyAdapter.ProtectedResourceMetadataOptions,
+            );
+      return {
+        create(baseUrl) {
+          const app = Fastify({ logger: false, trustProxy: true });
+          const handler =
+            configured ??
+            fastifyAdapter.protectedResourceMetadataHandler(
+              at(options, baseUrl) as fastifyAdapter.ProtectedResourceMetadataOptions,
+            );
+          app.all(WELL_KNOWN, handler);
+          app.all(`${WELL_KNOWN}/*`, handler);
+          return app;
+        },
+      };
     },
   ],
   [
@@ -266,7 +432,7 @@ const protectedResourceApps: [Adapter, (options?: Options) => App][] = [
 ];
 
 // Fetch adapters already receive a complete URL. A conflicting Host header must not replace its authority.
-describe.each(authApps.filter(([name]) => name !== 'express'))(
+describe.each(authApps.filter(([name]) => name !== 'express' && name !== 'fastify'))(
   '%s request URL authority',
   (_name, mount) => {
     test.each([
@@ -280,7 +446,7 @@ describe.each(authApps.filter(([name]) => name !== 'express'))(
         expiresAt,
       }));
       const app = mount({ verifyToken, resourceUrl: [`https://${listedHost}/mcp`] });
-      if ('listen' in app) throw new Error('Expected a fetch adapter');
+      if (!isFetchHandler(app)) throw new Error('Expected a fetch adapter');
       const response = await app(
         new Request('https://target.example/mcp', {
           method: 'POST',
@@ -295,7 +461,7 @@ describe.each(authApps.filter(([name]) => name !== 'express'))(
 
     test('derives the challenge from the URL authority rather than Host', async () => {
       const app = mount({ verifyToken: async () => undefined });
-      if ('listen' in app) throw new Error('Expected a fetch adapter');
+      if (!isFetchHandler(app)) throw new Error('Expected a fetch adapter');
       const response = await app(
         new Request('https://target.example/mcp?x=1', {
           method: 'POST',
@@ -311,12 +477,12 @@ describe.each(authApps.filter(([name]) => name !== 'express'))(
   },
 );
 
-describe.each(protectedResourceApps.filter(([name]) => name !== 'express'))(
+describe.each(protectedResourceApps.filter(([name]) => name !== 'express' && name !== 'fastify'))(
   '%s metadata URL authority',
   (_name, mount) => {
     test('derives the metadata resource from the URL authority rather than Host', async () => {
       const app = mount();
-      if ('listen' in app) throw new Error('Expected a fetch adapter');
+      if (!isFetchHandler(app)) throw new Error('Expected a fetch adapter');
       const response = await app(
         new Request('https://target.example/.well-known/oauth-protected-resource/mcp', {
           headers: { Host: 'header.example' },
@@ -335,6 +501,14 @@ const authorizationServerApps: [Adapter, () => App][] = [
     () => {
       const app = express();
       app.all(AUTH_SERVER_PATH, expressAdapter.authorizationServerMetadataHandler());
+      return app;
+    },
+  ],
+  [
+    'fastify',
+    () => {
+      const app = Fastify({ logger: false });
+      app.all(AUTH_SERVER_PATH, fastifyAdapter.authorizationServerMetadataHandler());
       return app;
     },
   ],
@@ -382,6 +556,14 @@ async function reportedError(
     });
     app.all(path, handler as MiddlewareHandler);
     await serve(app.fetch, path, init);
+  } else if (adapter === 'fastify') {
+    const app = Fastify({ logger: false });
+    app.setErrorHandler((err, _request, reply) => {
+      error = err;
+      reply.code(500).send({});
+    });
+    app.all(path, handler as RouteHandlerMethod);
+    await serve(app, path, init);
   } else {
     try {
       await (handler as (req: Request) => Promise<Response>)(
@@ -658,6 +840,20 @@ const failureApps: Record<
     });
     return app;
   },
+  fastify: (options, record) => ({
+    create() {
+      const app = Fastify({ logger: false });
+      app.register(fastifyAdapter.mcpAuthPlugin, {
+        ...options,
+        routes: ['/mcp'],
+        discoverable: false,
+        discovery: false,
+      });
+      app.addHook('onResponse', async (request) => record(request.mcpAuthFailure));
+      app.post('/mcp', async () => ({ reached: true }));
+      return app;
+    },
+  }),
   hono: (options, record) => {
     const app = new Hono();
     app.use(async (c, next) => {
@@ -740,21 +936,19 @@ describe.each(authApps)('%s auth entry point with verifyToken', (name, mount) =>
   test('challenges duplicate Authorization headers as malformed instead of verifying one of them', async () => {
     const authorization = ['Bearer token-1', 'Bearer unknown'];
     const app = mount({ verifyToken });
-    // Fetch Headers join the values into one, which the Hono and Next.js adapters see. Node's http keeps only the first
-    // in req.headers, so Express gets each value on its own line, which fetch cannot send.
-    const res =
-      'listen' in app
-        ? await withListening(app, async (local) => {
-            const raw = await sendRaw(
-              local,
-              `POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n${authorization.map((value) => `Authorization: ${value}\r\n`).join('')}Content-Length: 0\r\nConnection: close\r\n\r\n`,
-            );
-            return {
-              status: Number(raw.split(' ')[1]),
-              challenge: /^WWW-Authenticate: (.*)$/im.exec(raw)?.[1]?.trim(),
-            };
-          })
-        : await serve(app, '/mcp', { method: 'POST', authorization });
+    // Fetch Headers join the values into one, which Hono and Next.js see. Node keeps duplicates in `headersDistinct`.
+    const res: { status: number; challenge: string | null } = isFetchHandler(app)
+      ? await serve(app, '/mcp', { method: 'POST', authorization })
+      : await withAppServer(app, async (local) => {
+          const raw = await sendRaw(
+            local,
+            `POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n${authorization.map((value) => `Authorization: ${value}\r\n`).join('')}Content-Length: 0\r\nConnection: close\r\n\r\n`,
+          );
+          return {
+            status: Number(raw.split(' ')[1]),
+            challenge: /^WWW-Authenticate: (.*)$/im.exec(raw)?.[1]?.trim() ?? null,
+          };
+        });
 
     expect(res.status).toBe(401);
     expect(res.challenge).toMatch(/^Bearer resource_metadata="[^"]+"$/);
@@ -950,9 +1144,27 @@ const unverifiable: [string, string, number][] = [
 // The client each adapter uses without a `clerkClient` option, as its setup error names it
 const defaultClientName: Record<Adapter, string> = {
   express: "clerkClient from '@clerk/express'",
+  fastify: "clerkClient from '@clerk/fastify'",
   hono: 'a client built from CLERK_SECRET_KEY and CLERK_PUBLISHABLE_KEY',
   next: "clerkClient from '@clerk/nextjs/server'",
 };
+
+async function reportedFastifyAuthError(options: object, init: Init) {
+  let error: unknown = 'no error';
+  const app = Fastify({ logger: false });
+  app.setErrorHandler((caught, _request, reply) => {
+    error = caught;
+    reply.code(500).send({});
+  });
+  app.register(fastifyAdapter.mcpAuthPlugin, {
+    ...options,
+    routes: ['/mcp'],
+    discovery: false,
+  } as unknown as fastifyAdapter.McpAuthPluginOptions);
+  app.all('/mcp', async () => ({ reached: true }));
+  await serve(app, '/mcp', init);
+  return String(error);
+}
 
 describe.each(authApps)('%s auth entry point with Clerk', (name, mount) => {
   const send = (clerkClient: unknown, init: Init = { authorization: 'Bearer t' }) =>
@@ -1130,14 +1342,19 @@ describe.each(authApps)('%s auth entry point with Clerk', (name, mount) => {
               )
             : name === 'express'
               ? expressAdapter.mcpAuth(options as expressAdapter.McpAuthOptions)
-              : honoAdapter.mcpAuth(options as honoAdapter.McpAuthOptions);
+              : name === 'hono'
+                ? honoAdapter.mcpAuth(options as honoAdapter.McpAuthOptions)
+                : undefined;
 
         for (const init of [
           { method: 'POST' },
           { body: rpc('initialize') },
           { authorization: 'Bearer t' },
         ]) {
-          const error = await reportedError(name, handler, '/mcp', init);
+          const error =
+            name === 'fastify'
+              ? await reportedFastifyAuthError(options, init)
+              : await reportedError(name, handler, '/mcp', init);
           expect(error).toMatch(
             /^Error: Clerk error: .* takes a clerkClient with authenticateRequest, or a function that returns one\. Omit clerkClient to use /,
           );
@@ -1344,18 +1561,27 @@ describe.each(authApps)('%s discoverable', (name, mount) => {
 
   test.each([true, false])(
     'rejects discoverable: %s next to publicAccess.methods at setup',
-    (discoverable) => {
-      expect(() =>
-        mount({ verifyToken, discoverable, publicAccess: { methods: ['initialize'] } }),
-      ).toThrow(`Clerk error: ${caller} set discoverable or publicAccess.methods, not both`);
+    async (discoverable) => {
+      await expectAdapterSetupError(
+        name,
+        mount,
+        { verifyToken, discoverable, publicAccess: { methods: ['initialize'] } },
+        `Clerk error: ${caller} set discoverable or publicAccess.methods, not both`,
+      );
     },
   );
 
-  test.each([true, false, 'initialize'])('rejects publicAccess.methods: %j at setup', (methods) => {
-    expect(() => mount({ verifyToken, publicAccess: { methods } })).toThrow(
-      `Clerk error: ${caller} publicAccess.methods must be a list; use discoverable to open every method`,
-    );
-  });
+  test.each([true, false, 'initialize'])(
+    'rejects publicAccess.methods: %j at setup',
+    async (methods) => {
+      await expectAdapterSetupError(
+        name,
+        mount,
+        { verifyToken, publicAccess: { methods } },
+        `Clerk error: ${caller} publicAccess.methods must be a list; use discoverable to open every method`,
+      );
+    },
+  );
 
   test.each([
     ['tools', { tools: ['search_docs'] }],
@@ -1363,10 +1589,11 @@ describe.each(authApps)('%s discoverable', (name, mount) => {
     ['prompts', { prompts: ['summarize'] }],
   ])(
     'rejects publicAccess.%s with a methods list that opens neither handshake at setup',
-    (key, calls) => {
-      expect(() =>
-        mount({ verifyToken, publicAccess: { methods: ['ping', 'tools/list'], ...calls } }),
-      ).toThrow(
+    async (key, calls) => {
+      await expectAdapterSetupError(
+        name,
+        mount,
+        { verifyToken, publicAccess: { methods: ['ping', 'tools/list'], ...calls } },
         `Clerk error: ${caller} publicAccess.${key} needs publicAccess.methods to include 'initialize' or 'server/discover', so clients can connect without a token`,
       );
     },
@@ -1374,18 +1601,25 @@ describe.each(authApps)('%s discoverable', (name, mount) => {
 
   test.each([['initialize'], ['server/discover']])(
     'accepts named calls with a methods list that opens %s',
-    (method) => {
-      expect(() =>
-        mount({ verifyToken, publicAccess: { methods: [method], tools: ['search_docs'] } }),
-      ).not.toThrow();
+    async (method) => {
+      await expectAdapterSetupSuccess(name, mount, {
+        verifyToken,
+        publicAccess: { methods: [method], tools: ['search_docs'] },
+      });
     },
   );
 
-  test.each(['yes', 'false', 1, 0, null])('rejects discoverable %j at setup', (discoverable) => {
-    expect(() => mount({ verifyToken, discoverable })).toThrow(
-      `Clerk error: ${caller} discoverable must be true or false`,
-    );
-  });
+  test.each(['yes', 'false', 1, 0, null])(
+    'rejects discoverable %j at setup',
+    async (discoverable) => {
+      await expectAdapterSetupError(
+        name,
+        mount,
+        { verifyToken, discoverable },
+        `Clerk error: ${caller} discoverable must be true or false`,
+      );
+    },
+  );
 
   test.each([
     ['tools', { tools: ['search_docs'] }],
@@ -1393,8 +1627,11 @@ describe.each(authApps)('%s discoverable', (name, mount) => {
     ['resources', { resources: ['docs://index'] }],
     ['prompts', { prompts: true }],
     ['prompts', { prompts: ['summarize'] }],
-  ])('rejects publicAccess.%s with discoverable: false at setup', (key, publicAccess) => {
-    expect(() => mount({ verifyToken, discoverable: false, publicAccess })).toThrow(
+  ])('rejects publicAccess.%s with discoverable: false at setup', async (key, publicAccess) => {
+    await expectAdapterSetupError(
+      name,
+      mount,
+      { verifyToken, discoverable: false, publicAccess },
       `Clerk error: ${caller} publicAccess.${key} needs discoverable, so clients can connect without a token`,
     );
   });
@@ -1404,7 +1641,7 @@ describe.each(authApps)('%s discoverable', (name, mount) => {
       discoverable: false,
       publicAccess: { tools: [], resources: false, prompts: false },
     };
-    expect(() => mount({ verifyToken, ...options })).not.toThrow();
+    await expectAdapterSetupSuccess(name, mount, { verifyToken, ...options });
     expect((await send(options, { body: rpc('initialize') })).status).toBe(401);
   });
 });
@@ -1448,6 +1685,21 @@ const freshAuthEntryPoints: [Adapter, () => Promise<(options: object) => unknown
     },
   ],
   [
+    'fastify',
+    async () => {
+      const { mcpAuthPlugin } = await import('./fastify');
+      return (options) => {
+        const app = Fastify({ logger: false });
+        app.register(mcpAuthPlugin, {
+          ...options,
+          routes: ['/mcp'],
+          discovery: false,
+        } as unknown as fastifyAdapter.McpAuthPluginOptions);
+        return app;
+      };
+    },
+  ],
+  [
     'hono',
     async () => {
       const { mcpAuth } = await import('./hono');
@@ -1464,16 +1716,27 @@ const freshAuthEntryPoints: [Adapter, () => Promise<(options: object) => unknown
   ],
 ];
 
-describe.each(freshAuthEntryPoints)('%s public identity tool warning', (_name, load) => {
+describe.each(freshAuthEntryPoints)('%s public identity tool warning', (name, load) => {
   test('warns once at setup when publicAccess.tools lists create_browser_session', async () => {
     vi.resetModules();
     const mount = await load();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const setup = async (options: object) => {
+      const app = mount(options);
+      if (name !== 'fastify') return;
+      if (!isFastifyInstance(app as App)) throw new Error('Expected a Fastify instance');
+      const fastify = app as FastifyInstance;
+      try {
+        await fastify.ready();
+      } finally {
+        await fastify.close().catch(() => undefined);
+      }
+    };
 
-    mount({ verifyToken, publicAccess: { tools: ['search_docs'] } });
+    await setup({ verifyToken, publicAccess: { tools: ['search_docs'] } });
     expect(warn).not.toHaveBeenCalled();
-    mount({ verifyToken, publicAccess: { tools: [CREATE_BROWSER_SESSION_TOOL_NAME] } });
-    mount({ verifyToken, publicAccess: { tools: [CREATE_BROWSER_SESSION_TOOL_NAME] } });
+    await setup({ verifyToken, publicAccess: { tools: [CREATE_BROWSER_SESSION_TOOL_NAME] } });
+    await setup({ verifyToken, publicAccess: { tools: [CREATE_BROWSER_SESSION_TOOL_NAME] } });
 
     expect(warn).toHaveBeenCalledOnce();
     expect(warn.mock.calls[0]?.[0]).toMatch(
@@ -1755,6 +2018,21 @@ const discoveryAdapters: [
     },
   ],
   [
+    'fastify',
+    (handler, path, options) => {
+      const configured =
+        typeof options === 'function' ? undefined : fastifyAdapter[handler](options as never);
+      return {
+        create(baseUrl) {
+          const app = Fastify({ logger: false });
+          const discovery = configured ?? fastifyAdapter[handler](at(options, baseUrl) as never);
+          for (const each of [path].flat()) app.all(each, discovery as RouteHandlerMethod);
+          return app;
+        },
+      };
+    },
+  ],
+  [
     'hono',
     (handler, path, options) => {
       const app = new Hono();
@@ -1825,11 +2103,16 @@ const expectHeaders = (headers: Headers, expected: Record<string, string | null>
 };
 
 /** Sends a request with extra headers, which `Init` has no field for. */
-async function serveWith(app: App, path: string, method: string, headers: Record<string, string>) {
-  if (!('listen' in app)) {
+async function serveWith(
+  app: App,
+  path: string,
+  method: string,
+  headers: Record<string, string>,
+): Promise<Answer> {
+  if (isFetchHandler(app)) {
     return read(await app(new Request(`${origin}${path}`, { method, headers })), origin);
   }
-  return withListening(app, async (local) =>
+  return withAppServer(app, async (local) =>
     read(
       await fetch(`${local}${path}`, { method, headers, signal: AbortSignal.timeout(5000) }),
       local,
@@ -2289,8 +2572,50 @@ test.each(['append', 'replace'])(
 
 describe.each(serverCardApps.filter(([name]) => name !== 'express'))(
   '%s serverCardHandler URL-list snapshot',
-  (_name, mount) => {
+  (name, mount) => {
     test('keeps the listed URLs it was created with when the list changes later', async () => {
+      if (name === 'fastify') {
+        const requestWithSnapshot = async (
+          initial: (baseUrl: string) => string[],
+          mutate: (urls: string[], baseUrl: string) => void,
+        ) => {
+          const port = await freePort();
+          const baseUrl = `http://127.0.0.1:${port}`;
+          const urls = initial(baseUrl);
+          const mounted = mount({ ...card, resourceUrl: urls });
+          if (!isFastifyAppFactory(mounted)) throw new Error('Expected a Fastify app factory');
+          const app = mounted.create(baseUrl);
+          mutate(urls, baseUrl);
+          return withFastifyListening(
+            app,
+            async (local) =>
+              read(
+                await fetch(`${local}${CARD_PATH}`, { signal: AbortSignal.timeout(5000) }),
+                local,
+              ),
+            port,
+          );
+        };
+
+        const lacking = await requestWithSnapshot(
+          () => ['https://other.example.dev/mcp'],
+          (urls, baseUrl) => urls.push(`${baseUrl}/mcp`),
+        );
+        expect(lacking.status).toBe(421);
+
+        const res = await requestWithSnapshot(
+          (baseUrl) => ['https://other.example.dev/mcp', `${baseUrl}/mcp`],
+          (urls) => {
+            urls[1] = 'https://evil.example/mcp';
+          },
+        );
+        expect(res.status).toBe(200);
+        expect(res.body).toMatchObject({
+          remotes: [{ type: 'streamable-http', url: `${res.origin}/mcp` }],
+        });
+        return;
+      }
+
       const lacking = ['https://other.example.dev/mcp'];
       const lackingApp = mount({ ...card, resourceUrl: lacking });
       const listed = ['https://other.example.dev/mcp', `${origin}/mcp`];
@@ -2399,13 +2724,15 @@ describe.each(aiCatalogApps)('%s aiCatalogHandler', (_name, mount) => {
   // The same handler on both paths, as each adapter's README mounts it, answers both from the one catalog it built
   test('serves byte-identical catalogs with the same caching headers at ard.json and ai-catalog.json', async () => {
     const app = mount(options);
-    const fetchRaw = async (path: string, headers: Record<string, string> = {}) => {
-      const res =
-        'listen' in app
-          ? await withListening(app, (local) =>
-              fetch(`${local}${path}`, { headers, signal: AbortSignal.timeout(5000) }),
-            )
-          : await app(new Request(`${origin}${path}`, { headers }));
+    const fetchRaw = async (
+      path: string,
+      headers: Record<string, string> = {},
+    ): Promise<{ status: number; headers: Headers; text: string }> => {
+      const res = isFetchHandler(app)
+        ? await app(new Request(`${origin}${path}`, { headers }))
+        : await withAppServer(app, (local) =>
+            fetch(`${local}${path}`, { headers, signal: AbortSignal.timeout(5000) }),
+          );
       return { status: res.status, headers: res.headers, text: await res.text() };
     };
     const [ard, catalog] = await Promise.all([fetchRaw(ARD_PATH), fetchRaw(CATALOG_PATH)]);
@@ -2489,14 +2816,13 @@ describe.each(aiCatalogApps)('%s aiCatalogHandler', (_name, mount) => {
     const fromElsewhere = await serveWith(app, CATALOG_PATH, 'GET', {
       origin: 'https://other.example.dev',
     });
-    // An Express app is reached at its listener's origin, so only the fetch-style adapters can be sent another one
-    const atAnotherOrigin =
-      'listen' in app
-        ? plain
-        : await read(
-            await app(new Request(`https://other.example.dev${CATALOG_PATH}`)),
-            'https://other.example.dev',
-          );
+    // Listening servers are reached at their listener's origin, so only fetch-style adapters can receive another one
+    const atAnotherOrigin = isFetchHandler(app)
+      ? await read(
+          await app(new Request(`https://other.example.dev${CATALOG_PATH}`)),
+          'https://other.example.dev',
+        )
+      : plain;
 
     for (const res of [fromElsewhere, atAnotherOrigin]) {
       expect(res.status).toBe(200);

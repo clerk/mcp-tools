@@ -68,6 +68,24 @@ const ADAPTER: Surface = {
   ],
 };
 
+const FASTIFY_ADAPTER: Surface = {
+  values: [
+    'aiCatalogHandler',
+    'authorizationServerMetadataHandler',
+    'mcpAuthPlugin',
+    'protectedResourceMetadataHandler',
+    'serverCardHandler',
+    'streamableHttpHandler',
+  ],
+  types: [
+    'AICatalogHandlerOptions',
+    'McpAuthOptions',
+    'McpAuthPluginOptions',
+    'ProtectedResourceMetadataOptions',
+    'ServerCardHandlerOptions',
+  ],
+};
+
 const PINNED: Record<string, Surface> = {
   './client': {
     values: [
@@ -142,6 +160,7 @@ const PINNED: Record<string, Surface> = {
     types: [],
   },
   './express': withServer(ADAPTER.values, ADAPTER.types),
+  './fastify': withServer(FASTIFY_ADAPTER.values, FASTIFY_ADAPTER.types),
   './hono': withServer(ADAPTER.values, ADAPTER.types),
   './stores/fs': { values: ['createFsStore'], types: ['FsStoreConfig'] },
   './stores/redis': { values: ['createRedisStore'], types: ['RedisStoreConfig'] },
