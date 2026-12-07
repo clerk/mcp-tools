@@ -166,6 +166,11 @@ export type PublicAccess = {
    * The prompts a `prompts/get` may ask for without a token: `true` for every prompt, or a list of prompt names.
    */
   prompts?: boolean | readonly string[] | undefined;
+  /**
+   * `true` opens `skills/list` and `skills/get` of the MCP Skills extension without a token. It does not open the
+   * skill files: those are resources, so name their URIs in `resources`.
+   */
+  skills?: boolean | undefined;
 };
 
 /**

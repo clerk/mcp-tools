@@ -806,6 +806,8 @@ describe('publicAccess', () => {
     [prompts, get('summarize')],
     // A batch whose every message is open
     [tools, [rpc('tools/list'), call('search_docs')]],
+    [{ skills: true }, rpc('skills/list')],
+    [{ skills: true }, rpc('skills/get', { uri: 'skill://docs/SKILL.md' })],
     [listed, listen({ resourceSubscriptions: ['docs://index', 'docs://faq'] })],
     [listed, listen({ resourceSubscriptions: [] })],
     [allResources, listen({ resourceSubscriptions: ['x://y'] })],
@@ -847,6 +849,11 @@ describe('publicAccess', () => {
     // A list for one kind of call opens nothing of another kind
     [prompts, call('summarize')],
     [prompts, read('summarize')],
+    // `discoverable` and the other options open no skills method, and `skills` opens no skill file
+    [{}, rpc('skills/list')],
+    [{ skills: false }, rpc('skills/get', { uri: 'skill://docs/SKILL.md' })],
+    [all, rpc('skills/list')],
+    [{ skills: true }, read('skill://docs/SKILL.md')],
     // One protected message closes a batch, and an empty batch has nothing open
     [tools, [call('search_docs'), call('whoami')]],
     [tools, []],
@@ -1021,7 +1028,7 @@ describe('assertPublicAccess', () => {
     [null, 'Clerk error: mcpAuth publicAccess must be an object'],
     [
       { method: true },
-      'Clerk error: mcpAuth publicAccess has no method option. It takes any of methods, tools, resources, prompts',
+      'Clerk error: mcpAuth publicAccess has no method option. It takes any of methods, tools, resources, prompts, skills',
     ],
     [
       { methods: true },
