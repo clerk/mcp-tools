@@ -1059,10 +1059,13 @@ The above examples are more of a _guide_ for how to implement the tools, but for
     ```
 
 - `clerkInstrumentServer`
-- `getMcpTraceContext`
   - **Description:** Lets the `clerkInstrumentHandler` that serves an MCP server see its tool calls, to report them when its `reporting` option is on. Call it once on each server where it is created, before it connects: in the factory you give `createMcpHandler` from `@modelcontextprotocol/server`, or in the callback of `createMcpHandler` from `mcp-handler`. It replaces `connect` on that server object only, then wraps the `onmessage` and `send` of each transport it connects to, so it works the same on MCP SDK 1.x and 2.x and changes nothing a client sees. A second call on the same server does nothing. See [Reporting MCP activity to Clerk](#reporting-mcp-activity-to-clerk).
   - **Params:** `server`, an MCP SDK `McpServer` or low-level `Server`
   - **Returns:** the same server
+
+- `getMcpTraceContext`
+  - **Description:** Reads trace correlation for the active instrumented MCP request, even with reporting off. It takes no arguments.
+  - **Returns:** a read-only `McpTraceContext` (`traceId` and W3C `traceparent`), or `undefined` outside an active instrumented request or in runtimes without async context support.
 
 - `isClerkAuthInfo`
   - **Description:** Returns `true` when an `AuthInfo` object came from `toClerkAuthInfo`, which marks its result with `extra.verifiedBy: 'clerk'` and a non-empty `extra.userId`. The guard also requires private object provenance from `toClerkAuthInfo` or the adapters' metadata copy; setting the marker on a hand-built object or copying a result outside the library does not pass. Use it to tell Clerk user and client ids apart from ones produced by a custom verifier. It does not verify a token itself: `toClerkAuthInfo` must receive `requestState.toAuth()` from `authenticateRequest(req, { acceptsToken: 'oauth_token', audience: resourceUrl })`, not an auth object verified without the audience check. It is a type guard: after the check, TypeScript knows `authInfo.extra.userId` is a string. `toClerkAuthInfo` also keeps Clerk's own auth object for the token on `extra.auth`, typed `ClerkOAuthAuth | undefined` (it is missing from auth info built by hand). It is the object Clerk returned, and `ClerkOAuthAuth` types its `id` (empty for a JWT access token without a `jti`), `subject`, `userId`, `clientId`, `scopes`, `tokenType`, `isAuthenticated`, and `getToken()`. Clerk's `has()` and `debug` are not typed. For an OAuth token, `has()` always returns `false`, so check `scopes` instead.

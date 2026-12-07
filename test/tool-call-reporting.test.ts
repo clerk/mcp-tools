@@ -16,6 +16,7 @@ import { z } from 'zod/v4';
 import { createBackendApiClient } from '../backend-api';
 import * as expressAdapter from '../express';
 import * as fetchEntry from '../fetch';
+import { fetchFrontendApi } from '../frontend-api';
 import * as honoAdapter from '../hono';
 import { ERROR_CODE_META_KEY } from '../mcp-tool';
 import * as nextAdapter from '../next';
@@ -33,6 +34,8 @@ import {
 } from '../tool-call-reporting';
 import golden from './fixtures/mcp-events.golden.json';
 import { connectOAuthClient, withListening } from './mcp-harness';
+
+vi.mock('../frontend-api');
 
 const RESOURCE_URL = 'https://mcp.example.com/mcp';
 const USER_ID = 'user_2xhFjEI5X2qWRvtV13BzSj8H6Dk';
@@ -264,15 +267,14 @@ const workerApp = (
 test.each([true, false])(
   'forwards traceparent to the Clerk Frontend API only when instrumented (%s)',
   async (instrument) => {
-    const fetchMetadata = vi.fn<typeof fetch>(async () =>
-      Response.json({ issuer: 'https://clerk.example.com' }),
-    );
+    const fetchMetadata = vi.mocked(fetchFrontendApi);
+    fetchMetadata.mockClear();
+    fetchMetadata.mockResolvedValueOnce(Response.json({ issuer: 'https://clerk.example.com' }));
     const app = honoApp(
       sdkV2Handler(instrument, (server) => {
         server.registerTool('ping', {}, async () => {
           const metadata = await fetchAuthorizationServerMetadata({
             publishableKey: PUBLISHABLE_KEY,
-            fetch: fetchMetadata,
           });
           return { content: [{ type: 'text', text: metadata.issuer }] };
         });
@@ -329,15 +331,19 @@ test('does not send a traced Backend API request through a cross-origin redirect
   });
 });
 
-test('does not forward a finished request trace from detached async work', async () => {
+test('does not expose or forward a finished request trace from detached async work', async () => {
   const start = Promise.withResolvers<void>();
   const clientFetch = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
   const client = createBackendApiClient('test', { secretKey: SECRET_KEY, fetch: clientFetch });
-  let detached: Promise<Response> | undefined;
+  let detached: Promise<ReturnType<typeof getMcpTraceContext>> | undefined;
   const app = honoApp(
     sdkV2Handler(true, (server) => {
       server.registerTool('ping', {}, async () => {
-        detached = start.promise.then(() => client.post('/v1/feedback', {}));
+        detached = start.promise.then(async () => {
+          const context = getMcpTraceContext();
+          await client.post('/v1/feedback', {});
+          return context;
+        });
         return { content: [{ type: 'text', text: 'pong' }] };
       });
     }),
@@ -345,7 +351,8 @@ test('does not forward a finished request trace from detached async work', async
   const response = await app.fetch(RESOURCE_URL, withTraceparent(toolCallInit('ping')));
   expect(await response.text()).toContain('pong');
   start.resolve();
-  await detached;
+  expect(detached).toBeDefined();
+  expect(await detached).toBeUndefined();
   expect(clientFetch).toHaveBeenCalledOnce();
   expect(new Headers(clientFetch.mock.calls[0]?.[1]?.headers).has('traceparent')).toBe(false);
 });
@@ -525,7 +532,6 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/hono', () => {
     ['a short value', META_TRACEPARENT.slice(0, -1)],
     ['an invalid future-version delimiter', `01${META_TRACEPARENT.slice(2)}extra`],
     ['extra fields in version 00', `${META_TRACEPARENT}-extra`],
-    ['multiple trace parents', `01${META_TRACEPARENT.slice(2)}-extra, ${HEADER_TRACEPARENT}`],
     ['non-string metadata', [META_TRACEPARENT]],
   ])('ignores %s and uses only a valid HTTP fallback', async (_, traceparent) => {
     const sink = reportSink();
@@ -540,6 +546,7 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/hono', () => {
     for (const [header, fields] of [
       [HEADER_TRACEPARENT, HEADER_TRACE],
       [ZERO_TRACEPARENT, GENERATED_TRACE],
+      [`01${META_TRACEPARENT.slice(2)}-extra, ${HEADER_TRACEPARENT}`, GENERATED_TRACE],
     ] as const) {
       const answer = await sendToAdapter(
         'hono',
@@ -1974,7 +1981,7 @@ describe('request reports', () => {
             ...params,
             _meta: {
               ...(method === 'server/discover' && {
-                traceparent: `01${META_TRACEPARENT.slice(2)}-future`,
+                traceparent: `01${META_TRACEPARENT.slice(2)}-opaque,extension`,
               }),
               'io.modelcontextprotocol/protocolVersion': '2026-07-28',
               'io.modelcontextprotocol/clientInfo': { name: 'Claude Code', version: '2.1.0' },

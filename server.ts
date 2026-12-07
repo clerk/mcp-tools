@@ -1,5 +1,6 @@
 import type { AuthInfo } from './mcp-types';
 import { hasClerkVerification, markClerkVerified } from './clerk-auth-info';
+import { fetchFrontendApi } from './frontend-api';
 import { deriveFapiUrl } from './publishable-key';
 import { assertPropertiesOmitResource } from './resource-metadata-properties';
 import { clerkRequestTraceOptions } from './trace-context';
@@ -246,24 +247,22 @@ const AUTHORIZATION_SERVER_METADATA_TIMEOUT_MS = 5_000;
  * Frontend API's `/.well-known/oauth-authorization-server`.
  *
  * @see https://datatracker.ietf.org/doc/html/rfc8414#section-3
- * @param options - Clerk publishable key and optional fetch implementation for the Frontend API request.
+ * @param options - Clerk publishable key for the Frontend API request.
  * @returns The parsed metadata document. It throws a `Clerk error:` when the publishable key is not one, when the
  * Frontend API does not answer with a 2xx, so an error body is never served, or cached, as the metadata, and when it
  * has not answered within 5 seconds.
  */
 export async function fetchAuthorizationServerMetadata({
   publishableKey,
-  fetch: fetchImpl = fetch,
 }: {
   publishableKey: string;
-  fetch?: typeof fetch;
 }) {
   const fapiUrl = deriveFapiUrl(publishableKey);
 
   try {
     // Bounded so that a Frontend API that accepts the connection but never answers gets the handler's 502 well before
     // a serverless platform's own timeout, instead of holding the request for the runtime's default of minutes
-    const res = await fetchImpl(`${fapiUrl}/.well-known/oauth-authorization-server`, {
+    const res = await fetchFrontendApi(`${fapiUrl}/.well-known/oauth-authorization-server`, {
       ...clerkRequestTraceOptions(),
       signal: AbortSignal.timeout(AUTHORIZATION_SERVER_METADATA_TIMEOUT_MS),
     });
