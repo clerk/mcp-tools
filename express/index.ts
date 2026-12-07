@@ -649,6 +649,7 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
           reporting,
           answer,
           body: failedRequestBody(req),
+          httpTraceparent: req.get('traceparent'),
           env: { secretKey: process.env.CLERK_SECRET_KEY, apiUrl: process.env.CLERK_API_URL },
         });
         // Sent as the response ends, as tool calls are, as well as on the reporter's timer and before Node.js exits.
@@ -669,6 +670,7 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
         caller: 'clerkInstrumentHandler',
         reporting,
         authInfo: authenticated.authInfo,
+        httpTraceparent: req.get('traceparent'),
         env: { secretKey: process.env.CLERK_SECRET_KEY, apiUrl: process.env.CLERK_API_URL },
       });
       if (context && reporting) {

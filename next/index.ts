@@ -493,6 +493,7 @@ export function clerkInstrumentHandler(
           // `readJsonBody` takes its copy now, before the answer, and reads it afterwards, so the request is untouched
           // and the answer never waits for the body
           body: readJsonBody(req, undefined, AUTH_FAILURE_BODY_LIMIT),
+          httpTraceparent: req.headers.get('traceparent'),
           env: { secretKey: process.env.CLERK_SECRET_KEY, apiUrl: process.env.CLERK_API_URL },
         })
           .then((send) => send?.())
@@ -511,6 +512,7 @@ export function clerkInstrumentHandler(
       caller: 'clerkInstrumentHandler',
       reporting,
       authInfo,
+      httpTraceparent: req.headers.get('traceparent'),
       env: { secretKey: process.env.CLERK_SECRET_KEY, apiUrl: process.env.CLERK_API_URL },
     });
 
