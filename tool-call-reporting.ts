@@ -210,8 +210,10 @@ export function withoutReporting<T extends object>(caller: string, options: T): 
   return rest as T;
 }
 
-// The fields every event type shares, in the snake_case of `POST /v1/mcp_events`
+// The fields every event type shares in `POST /v1/mcp_events`
 type McpEventBase = {
+  traceId?: string;
+  traceIdSource?: 'caller';
   occurred_at: number;
   server_name?: string;
   user_id?: string;
@@ -308,6 +310,31 @@ const protocolVersionField = (protocolVersion: unknown) =>
     ? { protocol_version: protocolVersion }
     : {};
 
+// W3C Trace Context §§3.2.2 and 3.2.4: v00 is fixed width; for later versions, read only the known prefix.
+function callerTraceId(traceparent: unknown): string | undefined {
+  if (typeof traceparent !== 'string' || traceparent.includes(',')) return undefined;
+  const parts = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/.exec(
+    traceparent.slice(0, 55),
+  );
+  if (!parts) return undefined;
+  const [, version, traceId, parentId] = parts;
+  if (
+    version === 'ff' ||
+    (traceparent.length > 55 && (version === '00' || traceparent[55] !== '-'))
+  ) {
+    return undefined;
+  }
+  if (traceId === '00000000000000000000000000000000' || parentId === '0000000000000000') {
+    return undefined;
+  }
+  return traceId;
+}
+
+function callerTraceFields(traceparent: unknown, fallbackId: string | undefined) {
+  const traceId = callerTraceId(traceparent) ?? fallbackId;
+  return traceId === undefined ? {} : { traceId, traceIdSource: 'caller' as const };
+}
+
 const isCount = (value: unknown) =>
   Number.isInteger(value) && (value as number) >= 0 && (value as number) <= MAX_ITEM_COUNT;
 
@@ -351,6 +378,7 @@ export type ToolCallContext = {
     serverName: string | undefined,
     requestKey?: string | undefined,
     protocolVersion?: string | undefined,
+    traceparent?: unknown,
   ): ((outcome: ToolCallOutcome) => void) | undefined;
   /**
    * Starts timing a request that is not a tool call, such as `initialize` or `resources/read`, or returns `undefined`
@@ -361,6 +389,7 @@ export type ToolCallContext = {
   startRequest(
     serverName: string | undefined,
     requestKey: string,
+    traceparent?: unknown,
   ): ((fields: RequestEventFields, outcome?: ToolCallOutcome) => void) | undefined;
   /**
    * Starts timing the handler of the call with `requestKey`, for that call's report.
@@ -425,16 +454,19 @@ export function beginToolCallContext({
   caller,
   reporting,
   authInfo,
+  httpTraceparent,
   env,
 }: {
   caller: string;
   reporting: ToolCallReporting | undefined;
   authInfo: AuthInfo | undefined;
+  httpTraceparent?: string | null | undefined;
   env: { secretKey: string | undefined; apiUrl: string | undefined };
 }): ToolCallContext | undefined {
   if (!authInfo) return undefined;
   const reporter = reporting && reporterFor(caller, reporting, env);
   const details = reporter && reporting && requestDetails(reporting, authInfo);
+  const fallbackTraceId = reporter && callerTraceId(httpTraceparent);
   const handlers = new Map<string, HandlerRecord>();
   const takeHandler = (requestKey: string | undefined) => {
     if (requestKey === undefined) return undefined;
@@ -462,7 +494,7 @@ export function beginToolCallContext({
   };
   const context: ToolCallContext = {
     connected: false,
-    startToolCall(toolName, serverName, requestKey, protocolVersion) {
+    startToolCall(toolName, serverName, requestKey, protocolVersion, traceparent) {
       if (!reporter || !reporting || !details) return undefined;
       const allowed = toolsAllow(
         caller,
@@ -481,6 +513,7 @@ export function beginToolCallContext({
       }
       const occurredAt = Date.now();
       const startedAt = now();
+      const trace = callerTraceFields(traceparent, fallbackTraceId);
       return (outcome) => {
         reporter.enqueue({
           type: 'tool_call',
@@ -488,15 +521,17 @@ export function beginToolCallContext({
           tool_name: toolName,
           ...serverNameField(reporting, serverName),
           ...protocolVersionField(protocolVersion),
+          ...trace,
           ...handledFields(outcome, takeHandler(requestKey), startedAt),
           ...details,
         });
       };
     },
-    startRequest(serverName, requestKey) {
+    startRequest(serverName, requestKey, traceparent) {
       if (!reporter || !details) return undefined;
       const occurredAt = Date.now();
       const startedAt = now();
+      const trace = callerTraceFields(traceparent, fallbackTraceId);
       return (observed, outcome) => {
         const handler = takeHandler(requestKey);
         const fields = validRequestFields(observed);
@@ -509,6 +544,7 @@ export function beginToolCallContext({
           ...fields,
           occurred_at: occurredAt,
           ...serverNameField(reporting, serverName),
+          ...trace,
           ...handled,
           ...details,
         } as McpEvent);
@@ -586,7 +622,8 @@ export type AuthFailureAnswer = {
  * the adapter answers the request without waiting for it, so the answer is the same with reporting on or off, and
  * just as fast.
  * @param body - The parsed JSON body, or a promise of it from a copy of the request that the adapter started reading
- * before it answered, up to `AUTH_FAILURE_BODY_LIMIT` bytes
+ * before it answered, up to `AUTH_FAILURE_BODY_LIMIT` bytes. The first message's trace context takes precedence
+ * over the HTTP fallback.
  * @returns A function that sends the waiting auth failures, for the adapter to keep the runtime alive with, after the
  * `gatherMs` of `Reporter.drainAuthFailures`. It returns `undefined` when another request is already sending them,
  * so a burst of refused requests sends few batches. The whole result is `undefined` when nothing was reported.
@@ -596,12 +633,14 @@ export async function reportAuthFailure({
   reporting,
   answer,
   body: bodyOrPromise,
+  httpTraceparent,
   env,
 }: {
   caller: string;
   reporting: ToolCallReporting | undefined;
   answer: AuthFailureAnswer;
   body: unknown;
+  httpTraceparent?: string | null | undefined;
   env: { secretKey: string | undefined; apiUrl: string | undefined };
 }): Promise<((gatherMs?: number) => Promise<void> | undefined) | undefined> {
   // The adapter already started the read. Observe its rejection even when no reporter will use the body.
@@ -635,6 +674,7 @@ export async function reportAuthFailure({
       ...(toolName !== undefined &&
         isReportedTool(caller, reporting, toolName) && { tool_name: toolName }),
       ...protocolVersionField(first?.params?._meta?.[PROTOCOL_VERSION_META_KEY]),
+      ...callerTraceFields(first?.params?._meta?.traceparent, callerTraceId(httpTraceparent)),
       ...requestDetails(reporting, status === 403 ? authInfo : undefined),
     });
     return (gatherMs) => reporter.drainAuthFailures(gatherMs);

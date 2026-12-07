@@ -535,6 +535,7 @@ function observeTransport(transport: unknown, server: object) {
       if (context) context.connected = true;
       const { id, method, params } = (message ?? {}) as JsonRpcMessage;
       const key = requestKey(id);
+      const meta = (params as Params)?._meta as Params;
       if (method === 'tools/call' && key !== undefined) {
         const toolName = (params as { name?: unknown } | null)?.name;
         if (!context) {
@@ -545,6 +546,7 @@ function observeTransport(transport: unknown, server: object) {
             serverNameOf(server),
             key,
             protocolVersionOf(server, params as Params),
+            meta?.traceparent,
           );
           const unknown = isUnknownTool(server, toolName);
           if (finish) {
@@ -563,7 +565,8 @@ function observeTransport(transport: unknown, server: object) {
         }
       } else if (context && typeof method === 'string' && key !== undefined) {
         const observed = observeRequest(server, method, params as Params);
-        const finish = observed && context.startRequest(serverNameOf(server), key);
+        const finish =
+          observed && context.startRequest(serverNameOf(server), key, meta?.traceparent);
         if (observed && finish) {
           pending.set(key, {
             respond: (response) => {

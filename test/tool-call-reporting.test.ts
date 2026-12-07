@@ -37,6 +37,13 @@ const USER_AGENT = 'claude-code/2.1.0';
 const SECRET_KEY = 'sk_test_reporting';
 const PUBLISHABLE_KEY = 'pk_test_Y2xlcmsuZXhhbXBsZS5jb20k';
 const SESSION_ID = '3f1c9a2e-6b7d-4e8f-9a0b-1c2d3e4f5a6b';
+const META_TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+const HEADER_TRACE_ID = 'a0892f3577b34da6a3ce929d0e0e4700';
+const META_TRACEPARENT = `00-${META_TRACE_ID}-00f067aa0ba902b7-01`;
+const HEADER_TRACEPARENT = `00-${HEADER_TRACE_ID}-00f067aa0ba902b7-00`;
+const ZERO_TRACEPARENT = `00-${'0'.repeat(32)}-00f067aa0ba902b7-01`;
+const HEADER_TRACE = { traceId: HEADER_TRACE_ID, traceIdSource: 'caller' };
+const META_TRACE = { traceId: META_TRACE_ID, traceIdSource: 'caller' };
 
 const clerkClient = {
   authenticateRequest: async () => ({
@@ -149,6 +156,12 @@ function sdkV2Handler(instrument = true) {
     registerTools(server);
     return server;
   });
+}
+
+function withTraceparent(init?: RequestInit): RequestInit {
+  const headers = new Headers(init?.headers);
+  headers.set('traceparent', HEADER_TRACEPARENT);
+  return { ...init, headers };
 }
 
 function withUserAgent(init?: RequestInit): RequestInit {
@@ -285,7 +298,7 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/hono', () => {
     expect(sink.bodies[0]!.sdk).toEqual({ name: '@clerk/mcp-tools', version: expect.any(String) });
   });
 
-  test('reports a tool call on protocol revision 2026-07-28', async () => {
+  test('reports the message trace ID ahead of the HTTP trace ID on revision 2026-07-28', async () => {
     const sink = reportSink();
     const app = honoApp(sdkV2Handler(), {
       reporting: { fetch: sink.fetch, secretKey: SECRET_KEY },
@@ -300,6 +313,7 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/hono', () => {
         'mcp-protocol-version': '2026-07-28',
         'mcp-method': 'tools/call',
         'mcp-name': 'ping',
+        traceparent: HEADER_TRACEPARENT,
       },
       body: JSON.stringify({
         jsonrpc: '2.0',
@@ -309,6 +323,7 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/hono', () => {
           name: 'ping',
           arguments: {},
           _meta: {
+            traceparent: META_TRACEPARENT,
             'io.modelcontextprotocol/protocolVersion': '2026-07-28',
             'io.modelcontextprotocol/clientInfo': { name: 'client', version: '0.0.0' },
             'io.modelcontextprotocol/clientCapabilities': {},
@@ -320,8 +335,80 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/hono', () => {
     expect(await response.text()).toContain('pong');
     await app.settled();
 
-    expect(sink.calls()).toEqual([expectedCalls({ protocol_version: '2026-07-28' })[0]]);
+    expect(sink.calls()).toEqual([
+      expectedCalls({
+        protocol_version: '2026-07-28',
+        ...META_TRACE,
+      })[0],
+    ]);
     expectGoldenShape(sink.bodies, { exact: true });
+    expect(JSON.stringify(sink.bodies)).not.toContain('00f067aa0ba902b7');
+    expect(new Headers(sink.fetch.mock.calls[0]?.[1]?.headers).has('traceparent')).toBe(false);
+  });
+
+  test.each([
+    ['an all-zero trace ID', ZERO_TRACEPARENT],
+    ['an all-zero parent ID', `00-${META_TRACE_ID}-0000000000000000-01`],
+    ['an invalid version', META_TRACEPARENT.replace(/^00/, 'ff')],
+    ['uppercase hex', META_TRACEPARENT.toUpperCase()],
+    ['a short value', META_TRACEPARENT.slice(0, -1)],
+    ['an invalid future-version delimiter', `01${META_TRACEPARENT.slice(2)}extra`],
+    ['extra fields in version 00', `${META_TRACEPARENT}-extra`],
+    ['multiple trace parents', `01${META_TRACEPARENT.slice(2)}-extra, ${HEADER_TRACEPARENT}`],
+    ['non-string metadata', [META_TRACEPARENT]],
+  ])('ignores %s and uses only a valid HTTP fallback', async (_, traceparent) => {
+    const sink = reportSink();
+    const reporting = { fetch: sink.fetch, secretKey: SECRET_KEY };
+    const body = {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'ping', _meta: { traceparent } },
+    };
+
+    for (const [header, fields] of [
+      [HEADER_TRACEPARENT, HEADER_TRACE],
+      [ZERO_TRACEPARENT, {}],
+    ] as const) {
+      const answer = await sendToAdapter(
+        'hono',
+        { reporting },
+        RESOURCE_URL,
+        authFailureInit('Bearer token', body, header),
+      );
+      expect(answer.status).toBe(200);
+      expect(sink.calls().at(-1)).toEqual(expectedCalls(fields)[0]);
+    }
+  });
+
+  test('keeps the trace of concurrent requests with the same JSON-RPC ID separate', async () => {
+    const sink = reportSink();
+    const handler = sdkV2Handler();
+    let entered = false;
+    const release = Promise.withResolvers<void>();
+    const app = honoApp(
+      async (request, { authInfo }) => {
+        if (request.headers.get('traceparent') === HEADER_TRACEPARENT) {
+          entered = true;
+          await release.promise;
+        }
+        return handler.fetch(request, { authInfo });
+      },
+      { reporting: { fetch: sink.fetch, secretKey: SECRET_KEY } },
+    );
+
+    const slow = app.fetch(RESOURCE_URL, withTraceparent(toolCallInit('ping')));
+    try {
+      await vi.waitFor(() => expect(entered).toBe(true), { timeout: 1000 });
+      const fast = await app.fetch(RESOURCE_URL, toolCallInit('fail'));
+      expect(await fast.text()).toContain('The upstream timed out');
+    } finally {
+      release.resolve();
+      expect(await (await slow).text()).toContain('pong');
+    }
+    await app.settled();
+
+    expect(sink.calls()).toEqual([expectedCalls()[1], expectedCalls(HEADER_TRACE)[0]]);
   });
 
   test('leaves out each field and tool its options turn off', async () => {
@@ -1479,9 +1566,9 @@ describe.each<{
       const app = honoApp(everythingV2Handler(), {
         reporting: { fetch: sink.fetch, secretKey: SECRET_KEY },
       });
-      await useEverything(app.fetch);
+      await useEverything((input, init) => app.fetch(input, withTraceparent(init)));
       await app.settled();
-      return {};
+      return HEADER_TRACE;
     },
   },
   {
@@ -1498,9 +1585,12 @@ describe.each<{
         }),
       );
       await withListening(app, (baseUrl) =>
-        useEverything((input, init) => fetch(input, withUserAgent(init)), `${baseUrl}/mcp`),
+        useEverything(
+          (input, init) => fetch(input, withTraceparent(withUserAgent(init))),
+          `${baseUrl}/mcp`,
+        ),
       );
-      return {};
+      return HEADER_TRACE;
     },
   },
   {
@@ -1511,9 +1601,12 @@ describe.each<{
         registerEverything(server, 'v1');
       }, sink);
       await withListening(app, (baseUrl) =>
-        useEverything((input, init) => fetch(input, withUserAgent(init)), `${baseUrl}/mcp`),
+        useEverything(
+          (input, init) => fetch(input, withTraceparent(withUserAgent(init))),
+          `${baseUrl}/mcp`,
+        ),
       );
-      return {};
+      return HEADER_TRACE;
     },
   },
   {
@@ -1531,8 +1624,10 @@ describe.each<{
         clerkClient,
         reporting: { fetch: sink.fetch, secretKey: SECRET_KEY },
       });
-      await useEverything((input, init) => route(new Request(input, withUserAgent(init))));
-      return {};
+      await useEverything((input, init) =>
+        route(new Request(input, withTraceparent(withUserAgent(init)))),
+      );
+      return HEADER_TRACE;
     },
   },
   {
@@ -1638,6 +1733,9 @@ describe('request reports', () => {
           params: {
             ...params,
             _meta: {
+              ...(method === 'server/discover' && {
+                traceparent: `01${META_TRACEPARENT.slice(2)}-future`,
+              }),
               'io.modelcontextprotocol/protocolVersion': '2026-07-28',
               'io.modelcontextprotocol/clientInfo': { name: 'Claude Code', version: '2.1.0' },
               'io.modelcontextprotocol/clientCapabilities': {},
@@ -1657,6 +1755,7 @@ describe('request reports', () => {
         type: 'client_initialized',
         client_name: 'Claude Code',
         client_version: '2.1.0',
+        ...META_TRACE,
         requested_protocol_version: '2026-07-28',
         protocol_version: '2026-07-28',
       }),
@@ -2433,13 +2532,18 @@ async function sendToAdapter(
   );
 }
 
-function authFailureInit(authorization: string | undefined, body?: unknown): RequestInit {
+function authFailureInit(
+  authorization: string | undefined,
+  body?: unknown,
+  traceparent?: string,
+): RequestInit {
   const headers: Record<string, string> = {
     'content-type': 'application/json',
     accept: 'application/json, text/event-stream',
     'mcp-protocol-version': '2025-11-25',
   };
   if (authorization !== undefined) headers.authorization = authorization;
+  if (traceparent !== undefined) headers.traceparent = traceparent;
   return {
     method: 'POST',
     headers,
@@ -2497,18 +2601,14 @@ describe.each<AuthFailureAdapter>(['hono', 'express', 'next', 'fetch'])(
       'are sent for $name, which is answered as before',
       async ({ authorization, options, url, status, event }) => {
         const sink = reportSink();
+        const init = authFailureInit(authorization, undefined, HEADER_TRACEPARENT);
         const answer = await sendToAdapter(
           adapter,
           { ...options, reporting: { fetch: sink.fetch, secretKey: SECRET_KEY } },
           url,
-          authFailureInit(authorization),
+          init,
         );
-        const unreported = await sendToAdapter(
-          adapter,
-          options,
-          url,
-          authFailureInit(authorization),
-        );
+        const unreported = await sendToAdapter(adapter, options, url, init);
 
         expect(answer).toEqual(unreported);
         expect(answer.status).toBe(status);
@@ -2519,6 +2619,7 @@ describe.each<AuthFailureAdapter>(['hono', 'express', 'next', 'fetch'])(
             occurred_at: expect.any(Number),
             method: 'tools/call',
             tool_name: 'ping',
+            ...HEADER_TRACE,
             ...event,
           })),
         );
@@ -2547,7 +2648,7 @@ describe.each<AuthFailureAdapter>(['hono', 'express', 'next', 'fetch'])(
     test('leave out a method or tool name they cannot read, or that the Backend API would refuse', async () => {
       const sink = reportSink();
       const reporting = { fetch: sink.fetch, secretKey: SECRET_KEY };
-      const init = authFailureInit(undefined);
+      const init = authFailureInit(undefined, undefined, HEADER_TRACEPARENT);
       await sendToAdapter(adapter, { reporting }, RESOURCE_URL, {
         ...init,
         headers: { ...(init.headers as Record<string, string>), 'content-type': 'text/plain' },
@@ -2557,12 +2658,19 @@ describe.each<AuthFailureAdapter>(['hono', 'express', 'next', 'fetch'])(
         adapter,
         { reporting },
         RESOURCE_URL,
-        authFailureInit(undefined, {
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'tools/call',
-          params: { name: 'look up hunter2@example.com', arguments: {} },
-        }),
+        authFailureInit(
+          undefined,
+          {
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: {
+              name: 'look up hunter2@example.com',
+              _meta: { traceparent: ZERO_TRACEPARENT },
+            },
+          },
+          HEADER_TRACEPARENT,
+        ),
       );
       await sendToAdapter(
         adapter,
@@ -2573,20 +2681,31 @@ describe.each<AuthFailureAdapter>(['hono', 'express', 'next', 'fetch'])(
           jsonrpc: '2.0',
           id: 1,
           method: 'tools/call',
-          params: { name: 'ping', arguments: { padding: 'x'.repeat(80 * 1024) } },
+          params: {
+            name: 'ping',
+            arguments: { padding: 'x'.repeat(80 * 1024) },
+            _meta: { traceparent: META_TRACEPARENT },
+          },
         }),
       );
 
       await reported(sink, 3);
       const [unreadable, unnamed, tooLarge] = sink.events();
       expect(unreadable).not.toHaveProperty('method');
-      expect(unnamed).toMatchObject({ reason: 'missing_token', method: 'tools/call' });
+      expect(unreadable).toMatchObject(HEADER_TRACE);
+      expect(unnamed).toMatchObject({
+        reason: 'missing_token',
+        method: 'tools/call',
+        ...HEADER_TRACE,
+      });
       expect(tooLarge).not.toHaveProperty('method');
+      expect(tooLarge).not.toHaveProperty('traceId');
+      expect(tooLarge).not.toHaveProperty('traceIdSource');
       for (const event of sink.events()) expect(event).not.toHaveProperty('tool_name');
       expect(JSON.stringify(sink.bodies)).not.toContain('hunter2');
     });
 
-    test('carry the method of the first message in a batch, and leave out a tool reporting.tools filters', async () => {
+    test('carry method and trace from only the first message in a batch, and filter the tool name', async () => {
       const sink = reportSink();
       await sendToAdapter(
         adapter,
@@ -2599,14 +2718,32 @@ describe.each<AuthFailureAdapter>(['hono', 'express', 'next', 'fetch'])(
           },
         },
         RESOURCE_URL,
-        authFailureInit(undefined, [
-          { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ping', arguments: {} } },
-          { jsonrpc: '2.0', id: 2, method: 'tools/list' },
-        ]),
+        authFailureInit(
+          undefined,
+          [
+            {
+              jsonrpc: '2.0',
+              id: 1,
+              method: 'tools/call',
+              params: { name: 'ping', _meta: { traceparent: META_TRACEPARENT } },
+            },
+            {
+              jsonrpc: '2.0',
+              id: 2,
+              method: 'tools/list',
+              params: { _meta: { traceparent: HEADER_TRACEPARENT } },
+            },
+          ],
+          HEADER_TRACEPARENT,
+        ),
       );
 
       await reported(sink);
-      expect(sink.events()[0]).toMatchObject({ method: 'tools/call', server_name: 'acme-mcp' });
+      expect(sink.events()[0]).toMatchObject({
+        method: 'tools/call',
+        server_name: 'acme-mcp',
+        ...META_TRACE,
+      });
       expect(sink.events()[0]).not.toHaveProperty('tool_name');
     });
 
@@ -3092,22 +3229,52 @@ describe('cancelled tool calls', () => {
     return { transport, context, deliver, running };
   }
 
-  test('report a call the client cancels as an error with the code cancelled', async () => {
+  test('report a cancelled call with its own trace, separate from other messages on the transport', async () => {
     const sink = reportSink();
     const { transport, context, deliver, running } = await session(sink);
 
-    deliver({ id: 7, method: 'tools/call', params: { name: 'slow', arguments: {} } });
+    deliver({
+      id: 7,
+      method: 'tools/call',
+      params: { name: 'slow', _meta: { traceparent: META_TRACEPARENT } },
+    });
     await running;
-    deliver({ method: 'notifications/cancelled', params: { requestId: 7, reason: 'user' } });
-    deliver({ id: 8, method: 'tools/call', params: { name: 'ping', arguments: {} } });
-    await vi.waitFor(() => expect(transport.sent.map((message) => message.id)).toContain(8));
+    deliver({
+      id: 8,
+      method: 'tools/call',
+      params: { name: 'ping', _meta: { traceparent: HEADER_TRACEPARENT } },
+    });
+    await vi.waitFor(() => expect(transport.sent.map((message) => message.id)).toContain(8), {
+      timeout: 1000,
+    });
+    deliver({
+      method: 'notifications/cancelled',
+      params: { requestId: 7, _meta: { traceparent: HEADER_TRACEPARENT } },
+    });
+    deliver({ id: 9, method: 'tools/call', params: { name: 'ping' } });
+    await vi.waitFor(() => expect(transport.sent.map((message) => message.id)).toContain(9), {
+      timeout: 1000,
+    });
     await context.flush();
 
     expect(
-      sink.calls().map(({ tool_name, status, error_code }) => ({ tool_name, status, error_code })),
+      sink.calls().map(({ tool_name, status, error_code, traceId, traceIdSource }) => ({
+        tool_name,
+        status,
+        error_code,
+        traceId,
+        traceIdSource,
+      })),
     ).toEqual([
-      { tool_name: 'slow', status: 'error', error_code: 'cancelled' },
-      { tool_name: 'ping', status: 'success', error_code: undefined },
+      { tool_name: 'ping', status: 'success', error_code: undefined, ...HEADER_TRACE },
+      { tool_name: 'slow', status: 'error', error_code: 'cancelled', ...META_TRACE },
+      {
+        tool_name: 'ping',
+        status: 'success',
+        error_code: undefined,
+        traceId: undefined,
+        traceIdSource: undefined,
+      },
     ]);
     expectGoldenShape(sink.bodies);
   });

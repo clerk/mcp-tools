@@ -558,6 +558,7 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
           reporting,
           answer,
           body,
+          httpTraceparent: c.req.header('traceparent'),
           env: { secretKey: keys.CLERK_SECRET_KEY, apiUrl: keys.CLERK_API_URL },
         })
           .then((send) => send?.())
@@ -581,6 +582,7 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
       caller: 'clerkInstrumentHandler',
       reporting,
       authInfo,
+      httpTraceparent: request.headers.get('traceparent'),
       env: { secretKey: keys.CLERK_SECRET_KEY, apiUrl: keys.CLERK_API_URL },
     });
 
