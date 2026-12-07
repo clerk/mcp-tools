@@ -25,6 +25,7 @@ export default defineConfig({
       'redis',
       'pg',
       'better-sqlite3',
+      '@opentelemetry/api',
       'next',
       '@clerk/express',
       '@clerk/nextjs',

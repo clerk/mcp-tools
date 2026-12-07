@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -6,6 +7,7 @@ import {
   ResourceTemplate as ResourceTemplateV2,
   createMcpHandler,
 } from '@modelcontextprotocol/server';
+import { type Context, ROOT_CONTEXT, context, trace } from '@opentelemetry/api';
 import express from 'express';
 import { Hono } from 'hono';
 import { createMcpHandler as createVercelMcpHandler } from 'mcp-handler';
@@ -17,7 +19,7 @@ import * as fetchEntry from '../fetch';
 import * as honoAdapter from '../hono';
 import { ERROR_CODE_META_KEY } from '../mcp-tool';
 import * as nextAdapter from '../next';
-import { clerkInstrumentServer } from '../server';
+import { clerkInstrumentServer, getMcpTraceContext } from '../server';
 import {
   beginToolCallContext,
   createReporter,
@@ -44,6 +46,10 @@ const HEADER_TRACEPARENT = `00-${HEADER_TRACE_ID}-00f067aa0ba902b7-00`;
 const ZERO_TRACEPARENT = `00-${'0'.repeat(32)}-00f067aa0ba902b7-01`;
 const HEADER_TRACE = { traceId: HEADER_TRACE_ID, traceIdSource: 'caller' };
 const META_TRACE = { traceId: META_TRACE_ID, traceIdSource: 'caller' };
+const GENERATED_TRACE = {
+  traceId: expect.stringMatching(/^(?!0{32})[a-f0-9]{32}$/),
+  traceIdSource: 'generated',
+};
 
 const clerkClient = {
   authenticateRequest: async () => ({
@@ -117,6 +123,8 @@ function expectGoldenShape(bodies: ReportBody[], { exact = false } = {}) {
     expect(Object.keys(body).sort()).toEqual(Object.keys(golden).sort());
     expect(typesOf(body.sdk)).toEqual(typesOf(golden.sdk));
     for (const event of body.events) {
+      expect(event.traceId).toMatch(/^(?!0{32})[a-f0-9]{32}$/);
+      expect(['caller', 'generated']).toContain(event.traceIdSource);
       const keys = Object.keys(event);
       const match = (golden.events as Record<string, unknown>[]).find(
         (candidate) =>
@@ -149,11 +157,11 @@ function registerTools(
   }));
 }
 
-function sdkV2Handler(instrument = true) {
+function sdkV2Handler(instrument = true, setup: (server: McpServerV2) => void = registerTools) {
   return createMcpHandler(() => {
     const server = new McpServerV2({ name: 'acme-mcp', version: '1.0.0' });
     if (instrument) clerkInstrumentServer(server);
-    registerTools(server);
+    setup(server);
     return server;
   });
 }
@@ -259,6 +267,7 @@ const expectedCalls = (overrides: Record<string, unknown> = {}) => [
     handler_ms: expect.any(Number),
     occurred_at: expect.any(Number),
     ...IDENTITY,
+    ...GENERATED_TRACE,
     ...overrides,
   },
   {
@@ -271,6 +280,7 @@ const expectedCalls = (overrides: Record<string, unknown> = {}) => [
     handler_ms: expect.any(Number),
     occurred_at: expect.any(Number),
     ...IDENTITY,
+    ...GENERATED_TRACE,
     ...overrides,
   },
 ];
@@ -281,6 +291,42 @@ afterEach(() => {
 });
 
 describe('clerkInstrumentHandler from @clerk/mcp-tools/hono', () => {
+  test('reports the generated trace that a handler sees throughout async work', async () => {
+    const sink = reportSink();
+    const seen: unknown[] = [];
+    const app = honoApp(
+      sdkV2Handler(true, (server) => {
+        server.registerTool('ping', {}, async () => {
+          seen.push(getMcpTraceContext());
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          seen.push(getMcpTraceContext());
+          return { content: [{ type: 'text', text: 'pong' }] };
+        });
+      }),
+      { reporting: { fetch: sink.fetch, secretKey: SECRET_KEY } },
+    );
+
+    expect(getMcpTraceContext()).toBeUndefined();
+    const response = await app.fetch(RESOURCE_URL, toolCallInit('ping'));
+    expect(await response.text()).toContain('pong');
+    await app.settled();
+
+    expect(sink.calls()).toEqual([
+      expect.objectContaining({
+        traceId: expect.stringMatching(/^(?!0{32})[a-f0-9]{32}$/),
+        traceIdSource: 'generated',
+      }),
+    ]);
+    const traceId = sink.calls()[0]!.traceId;
+    const trace = {
+      traceId,
+      traceparent: expect.stringMatching(new RegExp(`^00-${traceId}-(?!0{16})[a-f0-9]{16}-00$`)),
+    };
+    expect(seen).toEqual([trace, trace]);
+    expect(Object.isFrozen(seen[0])).toBe(true);
+    expect(getMcpTraceContext()).toBeUndefined();
+  });
+
   test('reports each tool call to the Backend API once the response is over', async () => {
     vi.stubEnv('CLERK_SECRET_KEY', SECRET_KEY);
     const sink = reportSink();
@@ -368,7 +414,7 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/hono', () => {
 
     for (const [header, fields] of [
       [HEADER_TRACEPARENT, HEADER_TRACE],
-      [ZERO_TRACEPARENT, {}],
+      [ZERO_TRACEPARENT, GENERATED_TRACE],
     ] as const) {
       const answer = await sendToAdapter(
         'hono',
@@ -431,6 +477,7 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/hono', () => {
         type: 'tool_call',
         tool_name: 'ping',
         server_name: 'acme-production',
+        ...GENERATED_TRACE,
         status: 'success',
         duration_ms: expect.any(Number),
         handler_ms: expect.any(Number),
@@ -1098,6 +1145,53 @@ function expectNoErrorText(sink: ReturnType<typeof reportSink>) {
   expect(sent).not.toContain(RETURNED_TEXT);
 }
 
+test('uses each message’s own trace when async handlers overlap in an HTTP batch', async () => {
+  const sink = reportSink();
+  const slow = Promise.withResolvers<void>();
+  const seen = new Map<string, unknown[]>();
+  const app = sdkV1ExpressApp((server) => {
+    clerkInstrumentServer(server);
+    for (const name of ['first', 'second', 'third']) {
+      server.registerTool(name, {}, async () => {
+        const before = getMcpTraceContext();
+        if (name === 'first') await slow.promise;
+        if (name === 'third') slow.resolve();
+        await Promise.resolve();
+        seen.set(name, [before, getMcpTraceContext()]);
+        return { content: [{ type: 'text', text: name }] };
+      });
+    }
+  }, sink);
+  const requests = ['first', 'second', 'third'].map((name, index) => ({
+    jsonrpc: '2.0',
+    id: index + 1,
+    method: 'tools/call',
+    params: { name, ...(index === 0 && { _meta: { traceparent: META_TRACEPARENT } }) },
+  }));
+  await withListening(app, async (url) => {
+    const answer = await fetch(`${url}/mcp`, authFailureInit('Bearer token', requests));
+    expect(answer.status).toBe(200);
+    expect(await answer.text()).toContain('third');
+  });
+  await vi.waitFor(() => expect(sink.calls()).toHaveLength(3), { timeout: 3000 });
+
+  const traces = new Set();
+  for (const event of sink.calls()) {
+    const [before, after] = seen.get(String(event.tool_name))!;
+    expect(before).toBe(after);
+    expect(before).toMatchObject({ traceId: event.traceId });
+    if (event.tool_name === 'first') {
+      expect(event).toMatchObject(META_TRACE);
+      expect(before).toMatchObject({ traceparent: META_TRACEPARENT });
+    } else {
+      expect(event).toMatchObject(GENERATED_TRACE);
+    }
+    traces.add(event.traceId);
+  }
+  expect(traces.size).toBe(3);
+  expect(getMcpTraceContext()).toBeUndefined();
+});
+
 describe('tool handler outcomes', () => {
   test('tell a thrown error from a returned one, with the handler time, on MCP SDK 2.x', async () => {
     const sink = reportSink();
@@ -1473,6 +1567,7 @@ const expectedRequestEvents = (base: Record<string, unknown>) => {
     occurred_at: expect.any(Number),
     server_name: 'acme-mcp',
     ...IDENTITY,
+    ...GENERATED_TRACE,
     ...base,
     ...fields,
   });
@@ -2189,6 +2284,8 @@ describe('tool call reports', () => {
     const event = {
       type: 'tool_call',
       occurred_at: 1_764_000_000_000,
+      traceId: HEADER_TRACE_ID,
+      traceIdSource: 'caller',
       tool_name: '',
       status: 'success',
       duration_ms: 1,
@@ -2225,6 +2322,8 @@ describe('tool call reports', () => {
       ({
         type: 'tool_call',
         occurred_at: Date.now(),
+        traceId: HEADER_TRACE_ID,
+        traceIdSource: 'caller',
         tool_name: toolName,
         status: 'success',
         duration_ms: 1,
@@ -2478,6 +2577,7 @@ async function sendToAdapter(
   options: Record<string, unknown>,
   url: string,
   init: RequestInit,
+  handler = sdkV2Handler(),
 ) {
   const handlerOptions = {
     resourceUrl: RESOURCE_URL,
@@ -2492,7 +2592,7 @@ async function sendToAdapter(
     received: Math.max(received, 1),
   });
   if (adapter === 'hono') {
-    const app = honoApp(sdkV2Handler(), handlerOptions as Partial<honoAdapter.McpAuthOptions>);
+    const app = honoApp(handler, handlerOptions as Partial<honoAdapter.McpAuthOptions>);
     const answer = await read(await app.fetch(url, init));
     await app.settled();
     return answer;
@@ -2508,7 +2608,7 @@ async function sendToAdapter(
   }
   if (adapter === 'next') {
     const route = nextAdapter.clerkInstrumentHandler(
-      sdkV2Handler(),
+      handler,
       handlerOptions as nextAdapter.McpAuthOptions,
     );
     return read(await route(new Request(url, withUserAgent(init))));
@@ -2521,16 +2621,100 @@ async function sendToAdapter(
   app.use(express.json());
   app.all(
     '/mcp',
-    expressAdapter.clerkInstrumentHandler(
-      sdkV2Handler(),
-      handlerOptions as expressAdapter.McpAuthOptions,
-    ),
+    expressAdapter.clerkInstrumentHandler(handler, handlerOptions as expressAdapter.McpAuthOptions),
   );
   // Express sees the request on its own loopback origin, which a list of resourceUrls doesn't have
   return withListening(app, async (baseUrl) =>
     read(await fetch(`${baseUrl}${new URL(url).pathname}`, withUserAgent(init))),
   );
 }
+
+test.each<AuthFailureAdapter>(['hono', 'express', 'next'])(
+  'keeps the HTTP fallback in the handler with reporting off on %s',
+  async (adapter) => {
+    const handler = sdkV2Handler(true, (server) => {
+      server.registerTool('ping', {}, async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        return { content: [{ type: 'text', text: JSON.stringify(getMcpTraceContext() ?? null) }] };
+      });
+    });
+    const answer = await sendToAdapter(
+      adapter,
+      {},
+      RESOURCE_URL,
+      withTraceparent(toolCallInit('ping')),
+      handler,
+    );
+    expect(answer.status).toBe(200);
+    expect(answer.body).toContain(HEADER_TRACEPARENT);
+    expect(getMcpTraceContext()).toBeUndefined();
+  },
+);
+
+test.each([true, false])('uses the active OpenTelemetry span only if valid (%s)', async (valid) => {
+  const spanId = '0123456789abcdef';
+  const traceId = '0123456789abcdef0123456789abcdef';
+  const spanContext = { traceId: valid ? traceId : '0'.repeat(32), spanId, traceFlags: 1 };
+  const contexts = new AsyncLocalStorage<Context>();
+  expect(
+    context.setGlobalContextManager({
+      active: () => contexts.getStore() ?? ROOT_CONTEXT,
+      with: (ctx, callback, receiver, ...args) =>
+        contexts.run(ctx, () => callback.apply(receiver, args)),
+      bind: (_ctx, target) => target,
+      enable() {
+        return this;
+      },
+      disable() {
+        return this;
+      },
+    }),
+  ).toBe(true);
+  const sink = reportSink();
+  let handlerTrace: unknown;
+  const app = honoApp(
+    sdkV2Handler(true, (server) => {
+      server.registerTool('ping', {}, async () => {
+        await Promise.resolve();
+        handlerTrace = getMcpTraceContext();
+        return { content: [{ type: 'text', text: 'pong' }] };
+      });
+    }),
+    { reporting: { fetch: sink.fetch, secretKey: SECRET_KEY } },
+  );
+  const message = {
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'ping', _meta: { traceparent: META_TRACEPARENT } },
+  };
+  try {
+    await context.with(trace.setSpanContext(ROOT_CONTEXT, spanContext), async () => {
+      const accepted = await app.fetch(
+        RESOURCE_URL,
+        authFailureInit('Bearer token', message, HEADER_TRACEPARENT),
+      );
+      expect(await accepted.text()).toContain('pong');
+      const refused = await app.fetch(
+        RESOURCE_URL,
+        authFailureInit(undefined, message, HEADER_TRACEPARENT),
+      );
+      expect(refused.status).toBe(401);
+      await app.settled();
+    });
+  } finally {
+    context.disable();
+  }
+  expect(handlerTrace).toEqual({
+    traceId: valid ? traceId : META_TRACE_ID,
+    traceparent: valid ? `00-${traceId}-${spanId}-01` : META_TRACEPARENT,
+  });
+  const fields = valid ? { traceId, traceIdSource: 'caller' } : META_TRACE;
+  expect(sink.events()).toEqual([
+    expect.objectContaining({ type: 'tool_call', ...fields }),
+    expect.objectContaining({ type: 'auth_failure', ...fields }),
+  ]);
+});
 
 function authFailureInit(
   authorization: string | undefined,
@@ -2699,8 +2883,7 @@ describe.each<AuthFailureAdapter>(['hono', 'express', 'next', 'fetch'])(
         ...HEADER_TRACE,
       });
       expect(tooLarge).not.toHaveProperty('method');
-      expect(tooLarge).not.toHaveProperty('traceId');
-      expect(tooLarge).not.toHaveProperty('traceIdSource');
+      expect(tooLarge).toMatchObject(GENERATED_TRACE);
       for (const event of sink.events()) expect(event).not.toHaveProperty('tool_name');
       expect(JSON.stringify(sink.bodies)).not.toContain('hunter2');
     });
@@ -2799,6 +2982,7 @@ describe.each<AuthFailureAdapter>(['hono', 'express', 'next', 'fetch'])(
           http_status: 403,
           method: 'tools/call',
           tool_name: 'ping',
+          ...GENERATED_TRACE,
         },
       ]);
     });
@@ -3272,8 +3456,7 @@ describe('cancelled tool calls', () => {
         tool_name: 'ping',
         status: 'success',
         error_code: undefined,
-        traceId: undefined,
-        traceIdSource: undefined,
+        ...GENERATED_TRACE,
       },
     ]);
     expectGoldenShape(sink.bodies);
@@ -3320,6 +3503,8 @@ describe('A throttled reporter', () => {
       reporter.enqueue({
         type: 'tool_call',
         occurred_at: Date.now(),
+        traceId: HEADER_TRACE_ID,
+        traceIdSource: 'caller',
         tool_name: toolName,
         status: 'success',
         duration_ms: 1,

@@ -7,6 +7,12 @@ import {
   toolCallOutcome,
   warnOutsideInstrumentHandler,
 } from './tool-call-reporting';
+import {
+  type SelectedTrace,
+  prepareMcpTraceContext,
+  runWithMcpTrace,
+  selectMcpTrace,
+} from './trace-context';
 
 /**
  * An MCP server `clerkInstrumentServer` can instrument: anything with the `connect` method of the MCP SDK's `McpServer`
@@ -24,8 +30,14 @@ type JsonRpcMessage = {
   error?: unknown;
 };
 
+type TransportExtra = {
+  authInfo?: unknown;
+  request?: Request;
+  requestInfo?: { headers?: Record<string, unknown> };
+};
+
 type ObservableTransport = {
-  onmessage?: (this: unknown, message: unknown, extra?: { authInfo?: unknown }) => unknown;
+  onmessage?: (this: unknown, message: unknown, extra?: TransportExtra) => unknown;
   onclose?: (this: unknown, ...rest: unknown[]) => unknown;
   send: (this: unknown, message: unknown, ...rest: unknown[]) => Promise<unknown>;
 };
@@ -47,7 +59,7 @@ const observedTransports = new WeakSet<object>();
  * tool calls, it reports each `initialize` (and, on protocol revision 2026-07-28, `server/discover`) with the client's
  * name and version, each list request with its item count, and each resource read and prompt get. A tool call that a
  * request without `clerkInstrumentHandler` sends with auth info, such as through `mcpAuth`, logs a one-time
- * `Clerk warning:`.
+ * `Clerk warning:`. Handlers can read the message's trace using `getMcpTraceContext()`, whether reporting is on or off.
  *
  * It also wraps `registerTool`, `registerResource` and `registerPrompt`, and `tool`, `resource` and `prompt` on MCP
  * SDK 1.x, on this server object, so each handler registered after it reports how long it ran, and reports a handler
@@ -82,6 +94,7 @@ export function clerkInstrumentServer<Server extends InstrumentableMcpServer>(
 
   (server as unknown as { connect: (...args: unknown[]) => Promise<unknown> }).connect =
     async function (this: unknown, transport: unknown, ...rest: unknown[]) {
+      await prepareMcpTraceContext();
       const result = await connect.call(this, transport, ...rest);
       observeTransport(transport, server);
       return result;
@@ -530,12 +543,21 @@ function observeTransport(transport: unknown, server: object) {
   const pending = new Map<string, PendingRequest>();
 
   target.onmessage = function (message, extra) {
+    let trace: SelectedTrace | undefined;
     try {
       const context = toolCallContextOf(extra?.authInfo);
       if (context) context.connected = true;
       const { id, method, params } = (message ?? {}) as JsonRpcMessage;
       const key = requestKey(id);
       const meta = (params as Params)?._meta as Params;
+      if (typeof method === 'string' && key !== undefined) {
+        trace = selectMcpTrace(
+          meta?.traceparent,
+          context?.httpTraceparent ??
+            extra?.request?.headers.get('traceparent') ??
+            extra?.requestInfo?.headers?.traceparent,
+        );
+      }
       if (method === 'tools/call' && key !== undefined) {
         const toolName = (params as { name?: unknown } | null)?.name;
         if (!context) {
@@ -546,7 +568,7 @@ function observeTransport(transport: unknown, server: object) {
             serverNameOf(server),
             key,
             protocolVersionOf(server, params as Params),
-            meta?.traceparent,
+            trace,
           );
           const unknown = isUnknownTool(server, toolName);
           if (finish) {
@@ -565,8 +587,7 @@ function observeTransport(transport: unknown, server: object) {
         }
       } else if (context && typeof method === 'string' && key !== undefined) {
         const observed = observeRequest(server, method, params as Params);
-        const finish =
-          observed && context.startRequest(serverNameOf(server), key, meta?.traceparent);
+        const finish = observed && context.startRequest(serverNameOf(server), key, trace);
         if (observed && finish) {
           pending.set(key, {
             respond: (response) => {
@@ -584,7 +605,8 @@ function observeTransport(transport: unknown, server: object) {
         }
       }
     } catch {}
-    return onmessage.call(this, message, extra);
+    const dispatch = () => onmessage.call(this, message, extra);
+    return runWithMcpTrace(trace, dispatch);
   };
 
   const { onclose } = target;

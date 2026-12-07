@@ -7,6 +7,8 @@
     {
       "type": "tool_call",
       "occurred_at": 1795605600000,
+      "traceId": "17221a9b0463460fa714f5086d1e0028",
+      "traceIdSource": "generated",
       "server_name": "acme-mcp",
       "user_id": "user_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
       "client_id": "Ab12Cd34Ef56Gh78",
@@ -36,6 +38,8 @@
     {
       "type": "tool_call",
       "occurred_at": 1795605600500,
+      "traceId": "17221a9b0463460fa714f5086d1e002a",
+      "traceIdSource": "generated",
       "server_name": "acme-mcp",
       "user_id": "user_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
       "client_id": "Ab12Cd34Ef56Gh78",
@@ -66,6 +70,8 @@
     {
       "type": "tool_call",
       "occurred_at": 1795605603500,
+      "traceId": "17221a9b0463460fa714f5086d1e002c",
+      "traceIdSource": "generated",
       "server_name": "acme-mcp",
       "user_id": "user_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
       "client_id": "Ab12Cd34Ef56Gh78",
@@ -79,6 +85,8 @@
     {
       "type": "tool_call",
       "occurred_at": 1795605603750,
+      "traceId": "17221a9b0463460fa714f5086d1e002d",
+      "traceIdSource": "generated",
       "server_name": "acme-mcp",
       "protocol_version": "2025-11-25",
       "user_id": "user_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
@@ -93,6 +101,8 @@
     {
       "type": "tool_call",
       "occurred_at": 1795605605000,
+      "traceId": "17221a9b0463460fa714f5086d1e002e",
+      "traceIdSource": "generated",
       "server_name": "acme-mcp",
       "protocol_version": "2025-11-25",
       "user_id": "user_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
@@ -132,6 +142,8 @@
     {
       "type": "auth_failure",
       "occurred_at": 1795605601500,
+      "traceId": "17221a9b0463460fa714f5086d1e0031",
+      "traceIdSource": "generated",
       "protocol_version": "2026-07-28",
       "reason": "missing_token",
       "http_status": 401,
@@ -141,6 +153,8 @@
     {
       "type": "auth_failure",
       "occurred_at": 1795605604000,
+      "traceId": "17221a9b0463460fa714f5086d1e0032",
+      "traceIdSource": "generated",
       "reason": "missing_token",
       "http_status": 401,
       "method": "tools/call",
@@ -159,6 +173,8 @@
     {
       "type": "client_initialized",
       "occurred_at": 1795605601750,
+      "traceId": "17221a9b0463460fa714f5086d1e0034",
+      "traceIdSource": "generated",
       "server_name": "acme-mcp",
       "user_id": "user_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
       "client_id": "Ab12Cd34Ef56Gh78",
@@ -201,6 +217,8 @@
     {
       "type": "list_request",
       "occurred_at": 1795605604250,
+      "traceId": "17221a9b0463460fa714f5086d1e0037",
+      "traceIdSource": "generated",
       "server_name": "acme-mcp",
       "protocol_version": "2025-11-25",
       "user_id": "user_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
@@ -262,6 +280,8 @@
     {
       "type": "resource_read",
       "occurred_at": 1795605604500,
+      "traceId": "17221a9b0463460fa714f5086d1e003b",
+      "traceIdSource": "generated",
       "server_name": "acme-mcp",
       "protocol_version": "2025-11-25",
       "user_id": "user_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
@@ -310,6 +330,8 @@
     {
       "type": "prompt_get",
       "occurred_at": 1795605604750,
+      "traceId": "17221a9b0463460fa714f5086d1e003e",
+      "traceIdSource": "generated",
       "server_name": "acme-mcp",
       "protocol_version": "2025-11-25",
       "user_id": "user_2xhFjEI5X2qWRvtV13BzSj8H6Dk",
