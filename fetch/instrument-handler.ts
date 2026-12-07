@@ -220,6 +220,7 @@ export function fetchInstrumentHandler<Env, Ctx>(
       reporting,
       answer,
       body,
+      httpTraceparent: request.headers.get('traceparent'),
       env: reportingEnv(keys),
     })
       .then((send) => send?.())
@@ -274,6 +275,7 @@ export function fetchInstrumentHandler<Env, Ctx>(
       caller: reportingCaller,
       reporting,
       authInfo,
+      httpTraceparent: request.headers.get('traceparent'),
       env: reportingEnv(keys),
     });
 
