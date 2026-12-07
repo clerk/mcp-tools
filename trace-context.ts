@@ -1,0 +1,126 @@
+import type { AsyncLocalStorage } from 'node:async_hooks';
+
+/**
+ * Trace correlation for the current MCP request. These values are not authorization or identity.
+ */
+export type McpTraceContext = Readonly<{ traceId: string; traceparent: string }>;
+
+type TraceFields = { traceId: string; traceIdSource: 'caller' | 'generated' };
+export type SelectedTrace = { context: McpTraceContext; source: TraceFields['traceIdSource'] };
+
+let storage: AsyncLocalStorage<McpTraceContext | undefined> | undefined;
+let storageReady: Promise<unknown> | undefined;
+let telemetry: typeof import('@opentelemetry/api') | undefined;
+let telemetryReady: Promise<unknown> | undefined;
+
+export function loadOpenTelemetry() {
+  return (telemetryReady ??= import('@opentelemetry/api')
+    .then((api) => (telemetry = api))
+    .catch(() => undefined));
+}
+
+export async function prepareMcpTraceContext() {
+  await Promise.all([loadOpenTelemetry(), (storageReady ??= loadStorage())]);
+}
+
+async function loadStorage() {
+  try {
+    // Next.js Edge provides AsyncLocalStorage globally. Workers exposes it with nodejs_als or nodejs_compat.
+    const builtin = (globalThis as { AsyncLocalStorage?: typeof AsyncLocalStorage })
+      .AsyncLocalStorage;
+    const Storage = builtin ?? (await import('node:async_hooks')).AsyncLocalStorage;
+    storage = new Storage<McpTraceContext | undefined>();
+  } catch {
+    // Runtimes without async context can still report trace IDs; never use a shared mutable context as a fallback.
+  }
+}
+
+/**
+ * Reads the current instrumented MCP request's trace ID and W3C traceparent, even without activity reporting.
+ * @returns The frozen trace context, or `undefined` outside an instrumented request or without async context support.
+ */
+export function getMcpTraceContext(): McpTraceContext | undefined {
+  return storage?.getStore();
+}
+
+export function runWithMcpTrace<T>(trace: SelectedTrace | undefined, run: () => T): T {
+  return storage ? storage.run(trace?.context, run) : run();
+}
+
+const nonzeroTraceId = /^(?!0{32})[0-9a-f]{32}$/;
+const nonzeroSpanId = /^(?!0{16})[0-9a-f]{16}$/;
+
+function caller(traceId: string, traceparent: string): SelectedTrace {
+  return { context: Object.freeze({ traceId, traceparent }), source: 'caller' };
+}
+
+function version00(traceId: string, spanId: string, flags: number) {
+  return `00-${traceId}-${spanId}-${(flags & 1).toString(16).padStart(2, '0')}`;
+}
+
+// W3C Trace Context §§3.2.2 and 3.2.4: v00 is fixed width; for later versions, use only the known fields.
+function fromTraceparent(value: unknown): SelectedTrace | undefined {
+  if (typeof value !== 'string' || value.length < 55 || value.includes(',')) return undefined;
+  const parts = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/.exec(
+    value.slice(0, 55),
+  );
+  if (!parts) return undefined;
+  const [, version, traceId = '', parentId = '', flags = ''] = parts;
+  if (
+    version === 'ff' ||
+    (value.length > 55 && (version === '00' || value[55] !== '-')) ||
+    !nonzeroTraceId.test(traceId) ||
+    !nonzeroSpanId.test(parentId)
+  )
+    return undefined;
+  return caller(
+    traceId,
+    version === '00' ? value : version00(traceId, parentId, parseInt(flags, 16)),
+  );
+}
+
+function activeTrace(): SelectedTrace | undefined {
+  try {
+    const span = telemetry?.trace.getActiveSpan()?.spanContext();
+    if (
+      span &&
+      Number.isInteger(span.traceFlags) &&
+      span.traceFlags >= 0 &&
+      span.traceFlags <= 0xff
+    ) {
+      return fromTraceparent(
+        version00(span.traceId.toLowerCase(), span.spanId.toLowerCase(), span.traceFlags),
+      );
+    }
+  } catch {
+    // A broken telemetry provider must not break MCP requests.
+  }
+  return undefined;
+}
+
+function randomId(length: number): string {
+  const bytes = new Uint8Array(length);
+  do {
+    crypto.getRandomValues(bytes);
+  } while (bytes.every((byte) => byte === 0));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function generateTrace(): SelectedTrace {
+  const traceId = randomId(16);
+  const traceparent = version00(traceId, randomId(8), 0);
+  return { context: Object.freeze({ traceId, traceparent }), source: 'generated' };
+}
+
+export function selectMcpTrace(metaTraceparent: unknown, httpTraceparent: unknown): SelectedTrace {
+  return (
+    activeTrace() ??
+    fromTraceparent(metaTraceparent) ??
+    fromTraceparent(httpTraceparent) ??
+    generateTrace()
+  );
+}
+
+export function traceFields(trace: SelectedTrace): TraceFields {
+  return { traceId: trace.context.traceId, traceIdSource: trace.source };
+}

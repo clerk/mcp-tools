@@ -121,6 +121,7 @@
     "@modelcontextprotocol/node": "^2.1.2",
     "@modelcontextprotocol/sdk": "^1.32.0",
     "@modelcontextprotocol/server": "2.4.0",
+    "@opentelemetry/api": "^1.9.0",
     "@types/better-sqlite3": "^7.6.13",
     "@types/express": "^5.0.3",
     "@types/node": "^24.1.0",
@@ -148,6 +149,7 @@
     "@modelcontextprotocol/node": "^2.1.2",
     "@modelcontextprotocol/sdk": "^1.32.0",
     "@modelcontextprotocol/server": "^2.3.0",
+    "@opentelemetry/api": "^1.9.0",
     "better-sqlite3": "^8.7.0",
     "express": "^5.0.0",
     "hono": "^4.0.0",
@@ -174,6 +176,9 @@
       "optional": true
     },
     "@modelcontextprotocol/server": {
+      "optional": true
+    },
+    "@opentelemetry/api": {
       "optional": true
     },
     "mcp-handler": {

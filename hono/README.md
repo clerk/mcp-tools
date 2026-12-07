@@ -293,6 +293,8 @@ It takes both calls from the [Quick Start](#with-clerk-authentication):
 
 A POST whose server was never passed to `clerkInstrumentServer` logs a one-time `Clerk warning:`, and so does an instrumented server answering a call that the deprecated `mcpAuth` authenticated.
 
+To read the current handler's trace on Cloudflare Workers with `getMcpTraceContext()`, enable [`nodejs_als`](https://developers.cloudflare.com/workers/runtime-apis/nodejs/#enable-nodejs-in-a-workers-project) if Node.js compatibility isn't already enabled. Without it, reports still include trace IDs but the accessor returns `undefined`.
+
 Each report has:
 
 - The tool's name, the server's name, whether the call succeeded, how long it took and how long its handler ran, and when it was made. A failed call also has its error code: the `_meta['clerk.com/error_code']` of an error result, as the prebuilt tools set it, `thrown:<ErrorClass>` for a handler that threw, with the error's class name and never its message, or `jsonrpc:<code>` for a JSON-RPC error. A call to a tool the `McpServer` does not have fails with `not_found`; a low-level `Server` keeps no list of its tools, so its calls keep the code of the response. A call the client cancels with `notifications/cancelled` fails with `cancelled`.

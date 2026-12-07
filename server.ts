@@ -386,6 +386,8 @@ export { requireAdditionalScopes } from './scope-challenge';
 
 export { type InstrumentableMcpServer, clerkInstrumentServer } from './instrument-server';
 
+export { type McpTraceContext, getMcpTraceContext } from './trace-context';
+
 export type { ReportingOptions } from './tool-call-reporting';
 
 export { type McpResourceUrl, matchResourceUrl } from './resource-url';

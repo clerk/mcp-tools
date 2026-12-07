@@ -11,6 +11,12 @@ import {
 } from './backend-api';
 import { hasClerkVerification } from './clerk-auth-info';
 import { ERROR_CODE_META_KEY } from './mcp-tool';
+import {
+  type SelectedTrace,
+  loadOpenTelemetry,
+  selectMcpTrace,
+  traceFields,
+} from './trace-context';
 
 /**
  * What `reporting` sends to Clerk for each MCP event, and where. `reporting: true` is the same as `{}`: every field
@@ -211,9 +217,7 @@ export function withoutReporting<T extends object>(caller: string, options: T): 
 }
 
 // The fields every event type shares in `POST /v1/mcp_events`
-type McpEventBase = {
-  traceId?: string;
-  traceIdSource?: 'caller';
+type McpEventBase = ReturnType<typeof traceFields> & {
   occurred_at: number;
   server_name?: string;
   user_id?: string;
@@ -310,31 +314,6 @@ const protocolVersionField = (protocolVersion: unknown) =>
     ? { protocol_version: protocolVersion }
     : {};
 
-// W3C Trace Context §§3.2.2 and 3.2.4: v00 is fixed width; for later versions, read only the known prefix.
-function callerTraceId(traceparent: unknown): string | undefined {
-  if (typeof traceparent !== 'string' || traceparent.includes(',')) return undefined;
-  const parts = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/.exec(
-    traceparent.slice(0, 55),
-  );
-  if (!parts) return undefined;
-  const [, version, traceId, parentId] = parts;
-  if (
-    version === 'ff' ||
-    (traceparent.length > 55 && (version === '00' || traceparent[55] !== '-'))
-  ) {
-    return undefined;
-  }
-  if (traceId === '00000000000000000000000000000000' || parentId === '0000000000000000') {
-    return undefined;
-  }
-  return traceId;
-}
-
-function callerTraceFields(traceparent: unknown, fallbackId: string | undefined) {
-  const traceId = callerTraceId(traceparent) ?? fallbackId;
-  return traceId === undefined ? {} : { traceId, traceIdSource: 'caller' as const };
-}
-
 const isCount = (value: unknown) =>
   Number.isInteger(value) && (value as number) >= 0 && (value as number) <= MAX_ITEM_COUNT;
 
@@ -370,6 +349,10 @@ export type ToolCallContext = {
    */
   connected: boolean;
   /**
+   * HTTP traceparent supplied by the adapter, including for transports that omit request headers.
+   */
+  httpTraceparent: string | null | undefined;
+  /**
    * Starts timing a call to `toolName`, or returns `undefined` when it is not reported.
    * @returns A function that reports the call once it has an outcome
    */
@@ -378,7 +361,7 @@ export type ToolCallContext = {
     serverName: string | undefined,
     requestKey?: string | undefined,
     protocolVersion?: string | undefined,
-    traceparent?: unknown,
+    trace?: SelectedTrace,
   ): ((outcome: ToolCallOutcome) => void) | undefined;
   /**
    * Starts timing a request that is not a tool call, such as `initialize` or `resources/read`, or returns `undefined`
@@ -389,7 +372,7 @@ export type ToolCallContext = {
   startRequest(
     serverName: string | undefined,
     requestKey: string,
-    traceparent?: unknown,
+    trace?: SelectedTrace,
   ): ((fields: RequestEventFields, outcome?: ToolCallOutcome) => void) | undefined;
   /**
    * Starts timing the handler of the call with `requestKey`, for that call's report.
@@ -466,7 +449,6 @@ export function beginToolCallContext({
   if (!authInfo) return undefined;
   const reporter = reporting && reporterFor(caller, reporting, env);
   const details = reporter && reporting && requestDetails(reporting, authInfo);
-  const fallbackTraceId = reporter && callerTraceId(httpTraceparent);
   const handlers = new Map<string, HandlerRecord>();
   const takeHandler = (requestKey: string | undefined) => {
     if (requestKey === undefined) return undefined;
@@ -494,7 +476,8 @@ export function beginToolCallContext({
   };
   const context: ToolCallContext = {
     connected: false,
-    startToolCall(toolName, serverName, requestKey, protocolVersion, traceparent) {
+    httpTraceparent,
+    startToolCall(toolName, serverName, requestKey, protocolVersion, trace) {
       if (!reporter || !reporting || !details) return undefined;
       const allowed = toolsAllow(
         caller,
@@ -513,7 +496,7 @@ export function beginToolCallContext({
       }
       const occurredAt = Date.now();
       const startedAt = now();
-      const trace = callerTraceFields(traceparent, fallbackTraceId);
+      const fields = traceFields(trace ?? selectMcpTrace(undefined, httpTraceparent));
       return (outcome) => {
         reporter.enqueue({
           type: 'tool_call',
@@ -521,17 +504,17 @@ export function beginToolCallContext({
           tool_name: toolName,
           ...serverNameField(reporting, serverName),
           ...protocolVersionField(protocolVersion),
-          ...trace,
+          ...fields,
           ...handledFields(outcome, takeHandler(requestKey), startedAt),
           ...details,
         });
       };
     },
-    startRequest(serverName, requestKey, traceparent) {
+    startRequest(serverName, requestKey, trace) {
       if (!reporter || !details) return undefined;
       const occurredAt = Date.now();
       const startedAt = now();
-      const trace = callerTraceFields(traceparent, fallbackTraceId);
+      const correlation = traceFields(trace ?? selectMcpTrace(undefined, httpTraceparent));
       return (observed, outcome) => {
         const handler = takeHandler(requestKey);
         const fields = validRequestFields(observed);
@@ -544,7 +527,7 @@ export function beginToolCallContext({
           ...fields,
           occurred_at: occurredAt,
           ...serverNameField(reporting, serverName),
-          ...trace,
+          ...correlation,
           ...handled,
           ...details,
         } as McpEvent);
@@ -623,7 +606,7 @@ export type AuthFailureAnswer = {
  * just as fast.
  * @param body - The parsed JSON body, or a promise of it from a copy of the request that the adapter started reading
  * before it answered, up to `AUTH_FAILURE_BODY_LIMIT` bytes. The first message's trace context takes precedence
- * over the HTTP fallback.
+ * over the HTTP fallback when there is no valid active OpenTelemetry span.
  * @returns A function that sends the waiting auth failures, for the adapter to keep the runtime alive with, after the
  * `gatherMs` of `Reporter.drainAuthFailures`. It returns `undefined` when another request is already sending them,
  * so a burst of refused requests sends few batches. The whole result is `undefined` when nothing was reported.
@@ -651,7 +634,7 @@ export async function reportAuthFailure({
     if (!reporter) return undefined;
     const occurredAt = Date.now();
     const { failure, status, authInfo } = answer;
-    const body = await parsedBody;
+    const [body] = await Promise.all([parsedBody, loadOpenTelemetry()]);
     const first = (Array.isArray(body) ? body[0] : body) as
       | { method?: unknown; params?: { name?: unknown; _meta?: Record<string, unknown> } | null }
       | null
@@ -674,7 +657,7 @@ export async function reportAuthFailure({
       ...(toolName !== undefined &&
         isReportedTool(caller, reporting, toolName) && { tool_name: toolName }),
       ...protocolVersionField(first?.params?._meta?.[PROTOCOL_VERSION_META_KEY]),
-      ...callerTraceFields(first?.params?._meta?.traceparent, callerTraceId(httpTraceparent)),
+      ...traceFields(selectMcpTrace(first?.params?._meta?.traceparent, httpTraceparent)),
       ...requestDetails(reporting, status === 403 ? authInfo : undefined),
     });
     return (gatherMs) => reporter.drainAuthFailures(gatherMs);
