@@ -43,7 +43,8 @@ async function loadStorage() {
  * @returns The frozen trace context, or `undefined` outside an instrumented request or without async context support.
  */
 export function getMcpTraceContext(): McpTraceContext | undefined {
-  return storage?.getStore()?.context;
+  const scope = storage?.getStore();
+  return scope?.lifetime.active ? scope.context : undefined;
 }
 
 /**
@@ -54,11 +55,8 @@ export function getMcpTraceContext(): McpTraceContext | undefined {
 export function clerkRequestTraceOptions():
   | { headers: { traceparent: string }; redirect: 'error' }
   | undefined {
-  const scope = storage?.getStore();
-  if (scope?.lifetime.active) {
-    return { headers: { traceparent: scope.context.traceparent }, redirect: 'error' };
-  }
-  return undefined;
+  const context = getMcpTraceContext();
+  return context && { headers: { traceparent: context.traceparent }, redirect: 'error' };
 }
 
 export function runWithMcpTrace<T>(
@@ -84,7 +82,7 @@ function version00(traceId: string, spanId: string, flags: number) {
 
 // W3C Trace Context §§3.2.2 and 3.2.4: v00 is fixed width; for later versions, use only the known fields.
 function fromTraceparent(value: unknown): SelectedTrace | undefined {
-  if (typeof value !== 'string' || value.length < 55 || value.includes(',')) return undefined;
+  if (typeof value !== 'string' || value.length < 55) return undefined;
   const parts = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/.exec(
     value.slice(0, 55),
   );
@@ -140,7 +138,12 @@ export function selectMcpTrace(metaTraceparent: unknown, httpTraceparent: unknow
   return (
     activeTrace() ??
     fromTraceparent(metaTraceparent) ??
-    fromTraceparent(httpTraceparent) ??
+    // HTTP adapters may coalesce repeated headers into a comma-separated value.
+    fromTraceparent(
+      typeof httpTraceparent === 'string' && !httpTraceparent.includes(',')
+        ? httpTraceparent
+        : undefined,
+    ) ??
     generateTrace()
   );
 }
