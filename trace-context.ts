@@ -49,14 +49,16 @@ export function getMcpTraceContext(): McpTraceContext | undefined {
 
 /**
  * Returns HTTP propagation options for a direct Clerk call, if there's an active MCP request.
- * Redirects could forward `traceparent` to another origin, so only untraced requests may follow them.
+ * Redirects could forward `traceparent` to another origin, so a traced request never follows one: `redirect: 'manual'`
+ * hands back the 3xx (or an opaque redirect) for the caller to fail on like any non-2xx. `'error'` would do the same but
+ * Cloudflare Workers rejects it with "Invalid redirect value, must be one of follow or manual".
  * @returns The Clerk request options, or `undefined` when there is no trace to forward.
  */
 export function clerkRequestTraceOptions():
-  | { headers: { traceparent: string }; redirect: 'error' }
+  | { headers: { traceparent: string }; redirect: 'manual' }
   | undefined {
   const context = getMcpTraceContext();
-  return context && { headers: { traceparent: context.traceparent }, redirect: 'error' };
+  return context && { headers: { traceparent: context.traceparent }, redirect: 'manual' };
 }
 
 export function runWithMcpTrace<T>(
