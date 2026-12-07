@@ -541,14 +541,23 @@ function observeTransport(transport: unknown, server: object) {
   observedTransports.add(target);
 
   const pending = new Map<string, PendingRequest>();
+  const lifetimes = new Map<string, { active: boolean }>();
+  // Detached async work inherits the context, but must stop propagating it when its request ends.
+  const endTrace = (key: string) => {
+    const lifetime = lifetimes.get(key);
+    if (lifetime) lifetime.active = false;
+    lifetimes.delete(key);
+  };
 
   target.onmessage = function (message, extra) {
     let trace: SelectedTrace | undefined;
+    let lifetime: { active: boolean } | undefined;
+    let key: string | undefined;
     try {
       const context = toolCallContextOf(extra?.authInfo);
       if (context) context.connected = true;
       const { id, method, params } = (message ?? {}) as JsonRpcMessage;
-      const key = requestKey(id);
+      key = requestKey(id);
       const meta = (params as Params)?._meta as Params;
       if (typeof method === 'string' && key !== undefined) {
         trace = selectMcpTrace(
@@ -557,6 +566,8 @@ function observeTransport(transport: unknown, server: object) {
             extra?.request?.headers.get('traceparent') ??
             extra?.requestInfo?.headers?.traceparent,
         );
+        endTrace(key);
+        lifetimes.set(key, (lifetime = { active: true }));
       }
       if (method === 'tools/call' && key !== undefined) {
         const toolName = (params as { name?: unknown } | null)?.name;
@@ -596,32 +607,41 @@ function observeTransport(transport: unknown, server: object) {
             },
           });
         }
-      } else if (method === 'notifications/cancelled' && pending.size > 0) {
+      } else if (method === 'notifications/cancelled') {
         const cancelled = requestKey((params as { requestId?: unknown } | null)?.requestId);
-        const request = cancelled === undefined ? undefined : pending.get(cancelled);
-        if (request && cancelled !== undefined) {
+        if (cancelled !== undefined) {
+          endTrace(cancelled);
+          const request = pending.get(cancelled);
           pending.delete(cancelled);
-          request.cancel?.();
+          request?.cancel?.();
         }
       }
     } catch {}
     const dispatch = () => onmessage.call(this, message, extra);
-    return runWithMcpTrace(trace, dispatch);
+    try {
+      return runWithMcpTrace(trace, lifetime, dispatch);
+    } catch (error) {
+      if (lifetime) lifetime.active = false;
+      if (key !== undefined && lifetimes.get(key) === lifetime) lifetimes.delete(key);
+      throw error;
+    }
   };
 
   const { onclose } = target;
   target.onclose = function (...rest) {
     pending.clear();
+    for (const key of lifetimes.keys()) endTrace(key);
     return onclose?.call(this, ...rest);
   };
 
   target.send = function (message, ...rest) {
     try {
-      if (pending.size > 0) {
-        const response = (message ?? {}) as JsonRpcMessage;
-        const key = response.method === undefined ? requestKey(response.id) : undefined;
-        const request = key === undefined ? undefined : pending.get(key);
-        if (request && key !== undefined) {
+      const response = (message ?? {}) as JsonRpcMessage;
+      const key = response.method === undefined ? requestKey(response.id) : undefined;
+      if (key !== undefined) {
+        endTrace(key);
+        const request = pending.get(key);
+        if (request) {
           pending.delete(key);
           request.respond(response);
         }
