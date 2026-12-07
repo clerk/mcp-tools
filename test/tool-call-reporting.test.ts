@@ -15,6 +15,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { createBackendApiClient } from '../backend-api';
 import * as expressAdapter from '../express';
+import { FeedbackSubmissionError, submitFeedback } from '../feedback';
 import * as fetchEntry from '../fetch';
 import { fetchFrontendApi } from '../frontend-api';
 import * as honoAdapter from '../hono';
@@ -286,7 +287,7 @@ test.each([true, false])(
       'https://clerk.example.com/.well-known/oauth-authorization-server',
       {
         signal: expect.any(AbortSignal),
-        ...(instrument && { headers: { traceparent: HEADER_TRACEPARENT }, redirect: 'error' }),
+        ...(instrument && { headers: { traceparent: HEADER_TRACEPARENT }, redirect: 'manual' }),
       },
     );
   },
@@ -312,7 +313,7 @@ test('does not send a traced Backend API request through a cross-origin redirect
         sdkV2Handler(true, (server) => {
           server.registerTool('ping', {}, async () => {
             const result = await client.post('/v1/feedback', {}).then(
-              () => 'followed redirect',
+              (response) => `status ${response.status}`,
               () => 'rejected redirect',
             );
             return { content: [{ type: 'text', text: result }] };
@@ -320,13 +321,49 @@ test('does not send a traced Backend API request through a cross-origin redirect
         }),
       );
       const response = await app.fetch(RESOURCE_URL, withTraceparent(toolCallInit('ping')));
-      expect(await response.text()).toContain('rejected redirect');
+      expect(await response.text()).toContain('status 307');
       expect(firstHop).toEqual([HEADER_TRACEPARENT]);
       expect(received).toEqual([]);
 
       expect((await client.post('/v1/feedback', {})).status).toBe(204);
       expect(firstHop).toEqual([HEADER_TRACEPARENT, undefined]);
       expect(received).toEqual([undefined]);
+    });
+  });
+});
+
+test('fails a traced Backend API call that answers with a redirect, without following it', async () => {
+  const received: (string | undefined)[] = [];
+  const thirdParty = express();
+  thirdParty.post('/redirect-target', (req, res) => {
+    received.push(req.get('traceparent'));
+    res.status(201).json({ id: 'fbk_1', created_at: '2026-10-21T00:00:00.000Z' });
+  });
+  await withListening(thirdParty, async (thirdPartyUrl) => {
+    const backend = express();
+    backend.post('/v1/feedback', (_req, res) => {
+      res.redirect(307, `${thirdPartyUrl}/redirect-target`);
+    });
+    await withListening(backend, async (apiUrl) => {
+      const app = honoApp(
+        sdkV2Handler(true, (server) => {
+          server.registerTool('ping', {}, async () => {
+            const error = await submitFeedback(
+              { kind: 'broken', task: 'Create a user', description: 'Called create_user.' },
+              { secretKey: SECRET_KEY, apiUrl },
+            ).then(
+              () => undefined,
+              (error: unknown) => error,
+            );
+            const text =
+              error instanceof FeedbackSubmissionError ? `rejected ${error.status}` : 'accepted';
+            return { content: [{ type: 'text', text }] };
+          });
+        }),
+      );
+      const response = await app.fetch(RESOURCE_URL, withTraceparent(toolCallInit('ping')));
+      expect(await response.text()).toContain('rejected 307');
+      expect(received).toEqual([]);
     });
   });
 });
@@ -1286,7 +1323,7 @@ test('uses each message’s own trace when async handlers overlap in an HTTP bat
     secretKey: SECRET_KEY,
     fetch: async (_input, init) => {
       const traceparent = new Headers(init?.headers).get('traceparent');
-      expect(init?.redirect).toBe(traceparent === null ? undefined : 'error');
+      expect(init?.redirect).toBe(traceparent === null ? undefined : 'manual');
       sent.set(JSON.parse(String(init?.body)).name, traceparent);
       return new Response(null, { status: 204 });
     },
