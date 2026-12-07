@@ -8,7 +8,10 @@ export type McpTraceContext = Readonly<{ traceId: string; traceparent: string }>
 type TraceFields = { traceId: string; traceIdSource: 'caller' | 'generated' };
 export type SelectedTrace = { context: McpTraceContext; source: TraceFields['traceIdSource'] };
 
-let storage: AsyncLocalStorage<McpTraceContext | undefined> | undefined;
+type TraceLifetime = { active: boolean };
+type TraceScope = { context: McpTraceContext; lifetime: TraceLifetime };
+
+let storage: AsyncLocalStorage<TraceScope | undefined> | undefined;
 let storageReady: Promise<unknown> | undefined;
 let telemetry: typeof import('@opentelemetry/api') | undefined;
 let telemetryReady: Promise<unknown> | undefined;
@@ -29,7 +32,7 @@ async function loadStorage() {
     const builtin = (globalThis as { AsyncLocalStorage?: typeof AsyncLocalStorage })
       .AsyncLocalStorage;
     const Storage = builtin ?? (await import('node:async_hooks')).AsyncLocalStorage;
-    storage = new Storage<McpTraceContext | undefined>();
+    storage = new Storage<TraceScope | undefined>();
   } catch {
     // Runtimes without async context can still report trace IDs; never use a shared mutable context as a fallback.
   }
@@ -40,11 +43,32 @@ async function loadStorage() {
  * @returns The frozen trace context, or `undefined` outside an instrumented request or without async context support.
  */
 export function getMcpTraceContext(): McpTraceContext | undefined {
-  return storage?.getStore();
+  return storage?.getStore()?.context;
 }
 
-export function runWithMcpTrace<T>(trace: SelectedTrace | undefined, run: () => T): T {
-  return storage ? storage.run(trace?.context, run) : run();
+/**
+ * Returns HTTP propagation options for a direct Clerk call, if there's an active MCP request.
+ * Redirects could forward `traceparent` to another origin, so only untraced requests may follow them.
+ * @returns The Clerk request options, or `undefined` when there is no trace to forward.
+ */
+export function clerkRequestTraceOptions():
+  | { headers: { traceparent: string }; redirect: 'error' }
+  | undefined {
+  const scope = storage?.getStore();
+  if (scope?.lifetime.active) {
+    return { headers: { traceparent: scope.context.traceparent }, redirect: 'error' };
+  }
+  return undefined;
+}
+
+export function runWithMcpTrace<T>(
+  trace: SelectedTrace | undefined,
+  lifetime: TraceLifetime | undefined,
+  run: () => T,
+): T {
+  return storage
+    ? storage.run(trace && lifetime && { context: trace.context, lifetime }, run)
+    : run();
 }
 
 const nonzeroTraceId = /^(?!0{32})[0-9a-f]{32}$/;

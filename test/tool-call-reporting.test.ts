@@ -19,7 +19,11 @@ import * as fetchEntry from '../fetch';
 import * as honoAdapter from '../hono';
 import { ERROR_CODE_META_KEY } from '../mcp-tool';
 import * as nextAdapter from '../next';
-import { clerkInstrumentServer, getMcpTraceContext } from '../server';
+import {
+  clerkInstrumentServer,
+  fetchAuthorizationServerMetadata,
+  getMcpTraceContext,
+} from '../server';
 import {
   beginToolCallContext,
   createReporter,
@@ -256,6 +260,127 @@ const workerApp = (
     } as fetchEntry.McpAuthOptions),
     env,
   );
+
+test.each([true, false])(
+  'forwards traceparent to the Clerk Frontend API only when instrumented (%s)',
+  async (instrument) => {
+    const fetchMetadata = vi.fn<typeof fetch>(async () =>
+      Response.json({ issuer: 'https://clerk.example.com' }),
+    );
+    const app = honoApp(
+      sdkV2Handler(instrument, (server) => {
+        server.registerTool('ping', {}, async () => {
+          const metadata = await fetchAuthorizationServerMetadata({
+            publishableKey: PUBLISHABLE_KEY,
+            fetch: fetchMetadata,
+          });
+          return { content: [{ type: 'text', text: metadata.issuer }] };
+        });
+      }),
+    );
+    const response = await app.fetch(RESOURCE_URL, withTraceparent(toolCallInit('ping')));
+    expect(await response.text()).toContain('https://clerk.example.com');
+    expect(fetchMetadata).toHaveBeenCalledExactlyOnceWith(
+      'https://clerk.example.com/.well-known/oauth-authorization-server',
+      {
+        signal: expect.any(AbortSignal),
+        ...(instrument && { headers: { traceparent: HEADER_TRACEPARENT }, redirect: 'error' }),
+      },
+    );
+  },
+);
+
+test('does not send a traced Backend API request through a cross-origin redirect', async () => {
+  const received: (string | undefined)[] = [];
+  const thirdParty = express();
+  thirdParty.post('/redirect-target', (req, res) => {
+    received.push(req.get('traceparent'));
+    res.sendStatus(204);
+  });
+  await withListening(thirdParty, async (thirdPartyUrl) => {
+    const firstHop: (string | undefined)[] = [];
+    const backend = express();
+    backend.post('/v1/feedback', (req, res) => {
+      firstHop.push(req.get('traceparent'));
+      res.redirect(307, `${thirdPartyUrl}/redirect-target`);
+    });
+    await withListening(backend, async (apiUrl) => {
+      const client = createBackendApiClient('test', { secretKey: SECRET_KEY, apiUrl });
+      const app = honoApp(
+        sdkV2Handler(true, (server) => {
+          server.registerTool('ping', {}, async () => {
+            const result = await client.post('/v1/feedback', {}).then(
+              () => 'followed redirect',
+              () => 'rejected redirect',
+            );
+            return { content: [{ type: 'text', text: result }] };
+          });
+        }),
+      );
+      const response = await app.fetch(RESOURCE_URL, withTraceparent(toolCallInit('ping')));
+      expect(await response.text()).toContain('rejected redirect');
+      expect(firstHop).toEqual([HEADER_TRACEPARENT]);
+      expect(received).toEqual([]);
+
+      expect((await client.post('/v1/feedback', {})).status).toBe(204);
+      expect(firstHop).toEqual([HEADER_TRACEPARENT, undefined]);
+      expect(received).toEqual([undefined]);
+    });
+  });
+});
+
+test('does not forward a finished request trace from detached async work', async () => {
+  const start = Promise.withResolvers<void>();
+  const clientFetch = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+  const client = createBackendApiClient('test', { secretKey: SECRET_KEY, fetch: clientFetch });
+  let detached: Promise<Response> | undefined;
+  const app = honoApp(
+    sdkV2Handler(true, (server) => {
+      server.registerTool('ping', {}, async () => {
+        detached = start.promise.then(() => client.post('/v1/feedback', {}));
+        return { content: [{ type: 'text', text: 'pong' }] };
+      });
+    }),
+  );
+  const response = await app.fetch(RESOURCE_URL, withTraceparent(toolCallInit('ping')));
+  expect(await response.text()).toContain('pong');
+  start.resolve();
+  await detached;
+  expect(clientFetch).toHaveBeenCalledOnce();
+  expect(new Headers(clientFetch.mock.calls[0]?.[1]?.headers).has('traceparent')).toBe(false);
+});
+
+test('does not label a shared activity batch with the active request trace', async () => {
+  const sink = reportSink();
+  const reporter = createReporter(
+    'test',
+    createBackendApiClient('test', { secretKey: SECRET_KEY, fetch: sink.fetch }),
+  );
+  const app = honoApp(
+    sdkV2Handler(true, (server) => {
+      server.registerTool('ping', {}, async () => {
+        for (const traceId of [META_TRACE_ID, HEADER_TRACE_ID]) {
+          reporter.enqueue({
+            type: 'tool_call',
+            occurred_at: Date.now(),
+            traceId,
+            traceIdSource: 'caller',
+            tool_name: 'example',
+            status: 'success',
+            duration_ms: 1,
+          });
+        }
+        await reporter.flush();
+        return { content: [{ type: 'text', text: 'pong' }] };
+      });
+    }),
+  );
+  const response = await app.fetch(RESOURCE_URL, withTraceparent(toolCallInit('ping')));
+  expect(await response.text()).toContain('pong');
+  expect(sink.fetch).toHaveBeenCalledOnce();
+  expect(sink.events().map((event) => event.traceId)).toEqual([META_TRACE_ID, HEADER_TRACE_ID]);
+  expect(new Headers(sink.fetch.mock.calls[0]?.[1]?.headers).has('traceparent')).toBe(false);
+});
 
 const expectedCalls = (overrides: Record<string, unknown> = {}) => [
   {
@@ -1149,6 +1274,16 @@ test('uses each message’s own trace when async handlers overlap in an HTTP bat
   const sink = reportSink();
   const slow = Promise.withResolvers<void>();
   const seen = new Map<string, unknown[]>();
+  const sent = new Map<string, string | null>();
+  const client = createBackendApiClient('test', {
+    secretKey: SECRET_KEY,
+    fetch: async (_input, init) => {
+      const traceparent = new Headers(init?.headers).get('traceparent');
+      expect(init?.redirect).toBe(traceparent === null ? undefined : 'error');
+      sent.set(JSON.parse(String(init?.body)).name, traceparent);
+      return new Response(null, { status: 204 });
+    },
+  });
   const app = sdkV1ExpressApp((server) => {
     clerkInstrumentServer(server);
     for (const name of ['first', 'second', 'third']) {
@@ -1158,6 +1293,7 @@ test('uses each message’s own trace when async handlers overlap in an HTTP bat
         if (name === 'third') slow.resolve();
         await Promise.resolve();
         seen.set(name, [before, getMcpTraceContext()]);
+        await client.post('/v1/feedback', { name });
         return { content: [{ type: 'text', text: name }] };
       });
     }
@@ -1179,7 +1315,11 @@ test('uses each message’s own trace when async handlers overlap in an HTTP bat
   for (const event of sink.calls()) {
     const [before, after] = seen.get(String(event.tool_name))!;
     expect(before).toBe(after);
-    expect(before).toMatchObject({ traceId: event.traceId });
+    expect(before).toMatchObject({
+      traceId: event.traceId,
+      traceparent: sent.get(String(event.tool_name)),
+    });
+    expect(sent.get(String(event.tool_name))?.split('-')[1]).toBe(event.traceId);
     if (event.tool_name === 'first') {
       expect(event).toMatchObject(META_TRACE);
       expect(before).toMatchObject({ traceparent: META_TRACEPARENT });
@@ -1190,6 +1330,11 @@ test('uses each message’s own trace when async handlers overlap in an HTTP bat
   }
   expect(traces.size).toBe(3);
   expect(getMcpTraceContext()).toBeUndefined();
+  await client.post('/v1/feedback', { name: 'outside' });
+  expect(sent.get('outside')).toBeNull();
+  for (const [, init] of sink.fetch.mock.calls) {
+    expect(new Headers(init?.headers).has('traceparent')).toBe(false);
+  }
 });
 
 describe('tool handler outcomes', () => {

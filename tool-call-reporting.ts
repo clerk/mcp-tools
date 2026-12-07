@@ -883,7 +883,12 @@ export function createReporter(
 
   async function send(batch: McpEvent[]) {
     try {
-      const response = await client.post(EVENTS_PATH, { sdk: SDK, events: batch });
+      // A flush can include events from other requests, even if it starts inside an active request.
+      const response = await client.post(
+        EVENTS_PATH,
+        { sdk: SDK, events: batch },
+        { propagateTrace: false },
+      );
       if (!response.ok) {
         const ms = pauseMs(response);
         if (ms !== undefined) pause(ms);
