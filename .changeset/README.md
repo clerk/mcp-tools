@@ -13,9 +13,11 @@ A snapshot publishes a pull request's head commit to npm so that you can try it 
 another project before it merges. It never changes `latest`.
 
 1. Comment `!snapshot` on the pull request. You must be a member of the Clerk
-   organization, and the branch must be in this repository, not a fork.
-2. The comment gets an eyes reaction. A few minutes later a reply gives the version, such
-   as `1.1.0-snapshot.v20261209192131`, and the commit it was built from.
+   organization with push access to this repository, and the branch must be in this
+   repository, not a fork.
+2. The comment gets an eyes reaction and starts a separate "Release" run on `main`, which
+   does the build and the publish. A few minutes later a reply gives the version, such as
+   `1.1.0-snapshot.v20261209192131`, and the commit it was built from.
 3. Install that exact version: `pnpm add @clerk/mcp-tools@<version> --save-exact`.
 
 Do not install `@clerk/mcp-tools@snapshot`: that tag moves each time anyone publishes a

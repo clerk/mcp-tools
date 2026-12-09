@@ -8,11 +8,19 @@ on:
   # head commit to npm under the "snapshot" dist-tag. See .changeset/README.md.
   issue_comment:
     types: [created]
+  # npm refuses trusted publishing from an issue_comment run, so the comment run only
+  # starts this workflow again as a workflow_dispatch run, and that run publishes.
+  workflow_dispatch:
+    inputs:
+      comment_id:
+        description: ID of the "!snapshot" pull request comment. The snapshot-dispatch job sets it.
+        required: true
+        type: string
 
-# Each comment run gets its own group. A group shared with pushes to main would let a
-# comment displace a pending release, because a group keeps only one pending run.
+# Only pushes share a group. A snapshot run in that group could displace a pending
+# release, because a group keeps only one pending run.
 concurrency:
-  group: ${{ github.event_name == 'issue_comment' && format('comment-{0}', github.run_id) || format('{0}-{1}', github.workflow, github.ref) }}
+  group: ${{ github.event_name == 'push' && format('{0}-{1}', github.workflow, github.ref) || format('snapshot-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
@@ -63,12 +71,14 @@ jobs:
           NPM_CONFIG_PROVENANCE: true
 
   # ── !snapshot ────────────────────────────────────────────────────────────────────────
-  # Three jobs split the trust. snapshot-request decides. snapshot-build runs code from the
-  # pull request with a read-only token. snapshot-publish holds npm publish rights and runs
-  # no code from the pull request: it only receives the tarball.
+  # The comment run (snapshot-dispatch) only starts a workflow_dispatch run of this file
+  # on the default branch. In that run, three jobs split the trust. snapshot-request
+  # decides. snapshot-build runs code from the pull request with a read-only token.
+  # snapshot-publish holds npm publish rights and runs no code from the pull request: it
+  # only receives the tarball.
 
-  snapshot-request:
-    name: Snapshot request
+  snapshot-dispatch:
+    name: Snapshot dispatch
     # Members and owners only: a snapshot publishes unreviewed code to npm.
     if: >-
       github.event_name == 'issue_comment' &&
@@ -78,43 +88,106 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: write
       pull-requests: write
-    outputs:
-      sha: ${{ steps.pr.outputs.sha }}
-      reason: ${{ steps.pr.outputs.reason }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       PR_NUMBER: ${{ github.event.issue.number }}
       COMMENT_ID: ${{ github.event.comment.id }}
-      COMMENT_CREATED_AT: ${{ github.event.comment.created_at }}
-      LC_ALL: C
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Acknowledge the request
         run: gh api "repos/${GH_REPO}/issues/comments/${COMMENT_ID}/reactions" -f content=eyes --silent
 
-      # Runs before any checkout. Fork code must never reach snapshot-build.
-      - name: Validate the pull request
-        id: pr
+      # The only input is the comment id. The snapshot run reads everything else from GitHub.
+      - name: Start the snapshot run
+        run: gh api -X POST "repos/${GH_REPO}/actions/workflows/publish.yml/dispatches" -f ref="$DEFAULT_BRANCH" -f "inputs[comment_id]=${COMMENT_ID}"
+
+      - name: Say that the request did not start
+        if: ${{ failure() }}
         run: |
-          pr_json=$(gh api "repos/${GH_REPO}/pulls/${PR_NUMBER}")
+          printf '## Snapshot failed\n\nThe snapshot run did not start.\n\nRun: %s\n' "$RUN_URL" > "$RUNNER_TEMP/comment.md"
+          gh pr comment "$PR_NUMBER" --repo "$GH_REPO" --body-file "$RUNNER_TEMP/comment.md"
+
+  snapshot-request:
+    name: Snapshot request
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      pr: ${{ steps.request.outputs.pr }}
+      sha: ${{ steps.request.outputs.sha }}
+      reason: ${{ steps.request.outputs.reason }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      COMMENT_ID: ${{ inputs.comment_id }}
+      LC_ALL: C
+    steps:
+      # Anyone with write access can start this run by hand, so the input is only a
+      # pointer to a comment. This step reads the request again from GitHub, before any
+      # checkout. Fork code must never reach snapshot-build.
+      - name: Validate the request
+        id: request
+        run: |
           reject() {
             echo "reason=$1" >> "$GITHUB_OUTPUT"
             echo "::error::$1"
             exit 1
           }
+          if [[ ! "$COMMENT_ID" =~ ^[0-9]+$ ]]; then
+            reject "The comment id is not a number."
+          fi
+          comment=$(gh api "repos/${GH_REPO}/issues/comments/${COMMENT_ID}")
+          body=$(jq -r .body <<<"$comment")
+          if [[ "$body" != '!snapshot'* ]]; then
+            reject "Comment ${COMMENT_ID} is not a snapshot request."
+          fi
+          html_url=$(jq -r .html_url <<<"$comment")
+          if [[ ! "$html_url" =~ /pull/([0-9]+)#issuecomment-[0-9]+$ ]]; then
+            reject "Snapshots need a comment on a pull request."
+          fi
+          pr=${BASH_REMATCH[1]}
+          echo "pr=${pr}" >> "$GITHUB_OUTPUT"
+
+          # An old request cannot be replayed against newer commits.
+          created_at=$(jq -er .created_at <<<"$comment")
+          age=$(( $(date +%s) - $(jq -er '.created_at | fromdateiso8601' <<<"$comment") ))
+          if [ "$age" -gt 900 ]; then
+            reject "The request is older than 15 minutes. Comment again."
+          fi
+
+          # A snapshot publishes unreviewed code to npm, so the commenter needs push access.
+          login=$(jq -er .user.login <<<"$comment")
+          permission=none
+          if [[ "$login" =~ ^[A-Za-z0-9-]+$ ]]; then
+            permission_json=$(gh api "repos/${GH_REPO}/collaborators/${login}/permission")
+            permission=$(jq -r .permission <<<"$permission_json")
+          fi
+          if [ "$permission" != "admin" ] && [ "$permission" != "write" ]; then
+            reject "Snapshots need a request from someone with push access to ${GH_REPO}."
+          fi
+
+          pr_json=$(gh api "repos/${GH_REPO}/pulls/${pr}")
           if [ "$(jq -r .state <<<"$pr_json")" != "open" ]; then
             reject "Snapshots need an open pull request."
           fi
           if [ "$(jq -r .head.repo.full_name <<<"$pr_json")" != "$GH_REPO" ]; then
             reject "Snapshots are restricted to branches in ${GH_REPO}, not forks."
           fi
-          sha=$(jq -r .head.sha <<<"$pr_json")
+          sha=$(jq -er .head.sha <<<"$pr_json")
           # A guard against a push that lands between the comment and this step, so that
           # the requester gets the commit they looked at. It is not a trust boundary: a
           # commit date is set by whoever makes the commit.
-          head_committed_at=$(gh api "repos/${GH_REPO}/commits/${sha}" | jq -r .commit.committer.date)
-          if [[ "$head_committed_at" > "$COMMENT_CREATED_AT" ]]; then
+          commit_json=$(gh api "repos/${GH_REPO}/commits/${sha}")
+          head_committed_at=$(jq -er .commit.committer.date <<<"$commit_json")
+          if [[ "$head_committed_at" > "$created_at" ]]; then
             reject "The pull request head moved after the request (${sha:0:7}). Review the new commits and comment again."
           fi
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
@@ -180,6 +253,9 @@ jobs:
     permissions:
       id-token: write
       pull-requests: write
+    outputs:
+      published: ${{ steps.publish.outcome }}
+      version: ${{ steps.verify.outputs.version }}
     steps:
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -187,8 +263,10 @@ jobs:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
 
+      # An exact version: the manifest check below depends on which package.json fields
+      # npm reads when it publishes.
       - name: Upgrade npm for trusted publishing
-        run: npx npm@11 install -g npm@11
+        run: npx npm@11.21.3 install -g npm@11.21.3
 
       - name: Download the tarball
         uses: actions/download-artifact@v4
@@ -197,8 +275,9 @@ jobs:
           path: snapshot
 
       # The build job ran code from the pull request, so nothing about the archive is
-      # trusted. One parser checks and unpacks it, and this job packs the checked files
-      # again: the package.json that is checked here is the one npm reads.
+      # trusted. One parser checks and unpacks it, checks and rewrites package.json, and
+      # this job packs the checked files again: the package.json that is checked here is
+      # the one npm reads.
       - name: Unpack and verify the tarball
         id: verify
         run: |
@@ -208,8 +287,8 @@ jobs:
             echo "::error::Expected one tarball, found ${#files[@]}."
             exit 1
           fi
-          python3 - "${files[0]}" unpacked <<'PY'
-          import os, sys, tarfile
+          python3 -I - "${files[0]}" unpacked <<'PY'
+          import json, os, re, sys, tarfile
 
           src, dest = sys.argv[1], sys.argv[2]
           seen = set()
@@ -227,36 +306,45 @@ jobs:
                       sys.exit("::error::Refusing a tarball that carries an .npmrc.")
                   seen.add(path)
               tar.extractall(dest, members=members, filter="data")
+
+          manifest_path = os.path.join(dest, "package", "package.json")
+          try:
+              with open(manifest_path, encoding="utf-8") as f:
+                  manifest = json.load(f)
+          except (OSError, ValueError) as error:
+              sys.exit(f"::error::Refusing a tarball with an unreadable package.json: {error!r}")
+          if not isinstance(manifest, dict):
+              sys.exit("::error::Refusing a package.json that is not an object.")
+          if manifest.get("name") != "@clerk/mcp-tools":
+              sys.exit("::error::Refusing to publish a package that is not @clerk/mcp-tools.")
+          version = manifest.get("version")
+          if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-snapshot\.v[0-9]{14}", version, re.ASCII):
+              sys.exit("::error::Refusing to publish a version that is not a snapshot prerelease.")
+          # The pull request controls package.json. npm takes the dist-tag from a top-level
+          # "tag" before it looks at --tag, and publishConfig can set the tag and the
+          # registry. Remove one and replace the other, so only this workflow chooses them.
+          manifest.pop("tag", None)
+          manifest["publishConfig"] = {"access": "public", "tag": "snapshot"}
+          with open(manifest_path, "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"version={version}\n")
           PY
-          manifest=unpacked/package/package.json
-          name=$(jq -r .name "$manifest")
-          version=$(jq -r .version "$manifest")
-          if [ "$name" != "@clerk/mcp-tools" ]; then
-            echo "::error::Refusing to publish a package that is not @clerk/mcp-tools."
-            exit 1
-          fi
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-snapshot\.v[0-9]{14}$ ]]; then
-            echo "::error::Refusing to publish a version that is not a snapshot prerelease."
-            exit 1
-          fi
-          # The pull request controls package.json, and npm lets publishConfig set the
-          # dist-tag and the registry. Replace it, so only this workflow chooses them.
-          jq '.publishConfig = {access: "public", tag: "snapshot"}' "$manifest" > "$RUNNER_TEMP/package.json"
-          mv "$RUNNER_TEMP/package.json" "$manifest"
           # npm runs no lifecycle script when it publishes a tarball. When it publishes a
           # directory, some npm versions run "prepare" even with --ignore-scripts.
           tar -czf "$RUNNER_TEMP/verified.tgz" -C unpacked package
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
 
       - name: Publish
+        id: publish
         run: npm publish "$RUNNER_TEMP/verified.tgz" --tag snapshot --access public --ignore-scripts
 
       - name: Reply with the version
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.issue.number }}
-          COMMENT_ID: ${{ github.event.comment.id }}
+          PR_NUMBER: ${{ needs.snapshot-request.outputs.pr }}
+          COMMENT_ID: ${{ inputs.comment_id }}
           VERSION: ${{ steps.verify.outputs.version }}
           SHA: ${{ needs.snapshot-request.outputs.sha }}
         run: |
@@ -288,14 +376,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.issue.number }}
+          PR_NUMBER: ${{ needs.snapshot-request.outputs.pr }}
           REASON: ${{ needs.snapshot-request.outputs.reason }}
+          PUBLISHED: ${{ needs.snapshot-publish.outputs.published }}
+          VERSION: ${{ needs.snapshot-publish.outputs.version }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          if [ -z "$PR_NUMBER" ]; then
+            echo "No pull request to reply to. ${REASON}"
+            exit 0
+          fi
+          if [ -n "$REASON" ]; then
+            message=$REASON
+          elif [ "$PUBLISHED" = "success" ]; then
+            message="\`@clerk/mcp-tools@${VERSION}\` was published, but a later step failed."
+          elif [ "$PUBLISHED" = "failure" ]; then
+            message="The npm publish step failed. Read the run before you request again."
+          else
+            message="A step failed before the publish, so nothing was published."
+          fi
           {
             echo '## Snapshot failed'
             echo ''
-            echo "${REASON:-A step failed. Nothing was published unless a reply above says so.}"
+            echo "$message"
             echo ''
             echo "Run: ${RUN_URL}"
           } > "$RUNNER_TEMP/comment.md"
