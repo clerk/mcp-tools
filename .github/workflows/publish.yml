@@ -159,3 +159,108 @@ jobs:
           path: ${{ runner.temp }}/snapshot/*.tgz
           if-no-files-found: error
           retention-days: 1
+
+  snapshot-publish:
+    name: Snapshot publish
+    needs: [snapshot-request, snapshot-build]
+    # npm trusted publishing needs a GitHub-hosted runner.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # This job can publish to npm. It never checks out or runs code from the pull request.
+    permissions:
+      id-token: write
+      pull-requests: write
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Upgrade npm for trusted publishing
+        run: npx npm@11 install -g npm@11
+
+      - name: Download the tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: snapshot-tarball
+          path: snapshot
+
+      # The pull request controls package.json, so this job checks the result itself.
+      - name: Verify the tarball
+        id: verify
+        run: |
+          shopt -s nullglob
+          files=(snapshot/*.tgz)
+          if [ "${#files[@]}" -ne 1 ]; then
+            echo "::error::Expected one tarball, found ${#files[@]}."
+            exit 1
+          fi
+          manifest=$(tar -xOf "${files[0]}" package/package.json)
+          name=$(jq -r .name <<<"$manifest")
+          version=$(jq -r .version <<<"$manifest")
+          if [ "$name" != "@clerk/mcp-tools" ]; then
+            echo "::error::Refusing to publish a package that is not @clerk/mcp-tools."
+            exit 1
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-snapshot\.v[0-9]{14}$ ]]; then
+            echo "::error::Refusing to publish a version that is not a snapshot prerelease."
+            exit 1
+          fi
+          echo "tarball=${files[0]}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish
+        env:
+          TARBALL: ${{ steps.verify.outputs.tarball }}
+        run: npm publish "$TARBALL" --tag snapshot --access public --ignore-scripts
+
+      - name: Reply with the version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+          VERSION: ${{ steps.verify.outputs.version }}
+          SHA: ${{ needs.snapshot-request.outputs.sha }}
+        run: |
+          cat > "$RUNNER_TEMP/comment.md" <<EOF
+          ## Snapshot published
+
+          \`@clerk/mcp-tools@${VERSION}\`, built from ${SHA:0:7}.
+
+          \`\`\`sh
+          pnpm add @clerk/mcp-tools@${VERSION} --save-exact
+          \`\`\`
+
+          Install this exact version: the \`snapshot\` tag moves with each snapshot.
+          If your project sets pnpm \`minimumReleaseAge\`, add this version to \`minimumReleaseAgeExclude\`.
+          EOF
+          gh pr comment "$PR_NUMBER" --repo "$GH_REPO" --body-file "$RUNNER_TEMP/comment.md"
+          gh api "repos/${GH_REPO}/issues/comments/${COMMENT_ID}/reactions" -f content=rocket --silent || true
+
+  snapshot-failed:
+    name: Snapshot failed
+    needs: [snapshot-request, snapshot-build, snapshot-publish]
+    if: ${{ failure() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Reply with the reason
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          REASON: ${{ needs.snapshot-request.outputs.reason }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo '## Snapshot failed'
+            echo ''
+            echo "${REASON:-A step failed. Nothing was published unless a reply above says so.}"
+            echo ''
+            echo "Run: ${RUN_URL}"
+          } > "$RUNNER_TEMP/comment.md"
+          gh pr comment "$PR_NUMBER" --repo "$GH_REPO" --body-file "$RUNNER_TEMP/comment.md"
