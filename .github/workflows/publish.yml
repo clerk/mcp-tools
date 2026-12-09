@@ -145,8 +145,8 @@ jobs:
             reject "The comment id is not a number."
           fi
           comment=$(gh api "repos/${GH_REPO}/issues/comments/${COMMENT_ID}")
-          body=$(jq -r .body <<<"$comment")
-          if [[ "$body" != '!snapshot'* ]]; then
+          # The job condition's startsWith ignores case, so this check does too.
+          if [ "$(jq -r '.body | ascii_downcase | startswith("!snapshot")' <<<"$comment")" != "true" ]; then
             reject "Comment ${COMMENT_ID} is not a snapshot request."
           fi
           html_url=$(jq -r .html_url <<<"$comment")
@@ -158,7 +158,8 @@ jobs:
 
           # An old request cannot be replayed against newer commits.
           created_at=$(jq -er .created_at <<<"$comment")
-          age=$(( $(date +%s) - $(jq -er '.created_at | fromdateiso8601' <<<"$comment") ))
+          created_epoch=$(jq -er '.created_at | fromdateiso8601' <<<"$comment")
+          age=$(( $(date +%s) - created_epoch ))
           if [ "$age" -gt 900 ]; then
             reject "The request is older than 15 minutes. Comment again."
           fi
@@ -318,7 +319,7 @@ jobs:
           if manifest.get("name") != "@clerk/mcp-tools":
               sys.exit("::error::Refusing to publish a package that is not @clerk/mcp-tools.")
           version = manifest.get("version")
-          if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-snapshot\.v[0-9]{14}", version, re.ASCII):
+          if not isinstance(version, str) or not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-snapshot\.v[0-9]{14}", version, re.ASCII):
               sys.exit("::error::Refusing to publish a version that is not a snapshot prerelease.")
           # The pull request controls package.json. npm takes the dist-tag from a top-level
           # "tag" before it looks at --tag, and publishConfig can set the tag and the
