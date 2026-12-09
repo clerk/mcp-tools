@@ -4,13 +4,20 @@ on:
   push:
     branches:
       - main
+  # A comment that starts with "!snapshot" on a pull request publishes that pull request's
+  # head commit to npm under the "snapshot" dist-tag. See .changeset/README.md.
+  issue_comment:
+    types: [created]
 
+# Each comment run gets its own group. A group shared with pushes to main would let a
+# comment displace a pending release, because a group keeps only one pending run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.event_name == 'issue_comment' && format('comment-{0}', github.run_id) || format('{0}-{1}', github.workflow, github.ref) }}
   cancel-in-progress: false
 
 jobs:
   release:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -26,11 +33,12 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
 
+      # No dependency cache: snapshot-build runs pull request code in this branch's cache
+      # scope, so the job that publishes to "latest" does not restore one.
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'pnpm'
           registry-url: 'https://registry.npmjs.org'
 
       - name: Upgrade npm for trusted publishing
