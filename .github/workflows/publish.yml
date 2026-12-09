@@ -61,3 +61,101 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.CLERK_COOKIE_PAT }}
           HUSKY: '0'
           NPM_CONFIG_PROVENANCE: true
+
+  # ── !snapshot ────────────────────────────────────────────────────────────────────────
+  # Three jobs split the trust. snapshot-request decides. snapshot-build runs code from the
+  # pull request with a read-only token. snapshot-publish holds npm publish rights and runs
+  # no code from the pull request: it only receives the tarball.
+
+  snapshot-request:
+    name: Snapshot request
+    # Members and owners only: a snapshot publishes unreviewed code to npm.
+    if: >-
+      github.event_name == 'issue_comment' &&
+      github.event.issue.pull_request &&
+      startsWith(github.event.comment.body, '!snapshot') &&
+      contains(fromJSON('["MEMBER","OWNER"]'), github.event.comment.author_association)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    outputs:
+      sha: ${{ steps.pr.outputs.sha }}
+      reason: ${{ steps.pr.outputs.reason }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.issue.number }}
+      COMMENT_ID: ${{ github.event.comment.id }}
+    steps:
+      - name: Acknowledge the request
+        run: gh api "repos/${GH_REPO}/issues/comments/${COMMENT_ID}/reactions" -f content=eyes --silent
+
+      # Runs before any checkout. Fork code must never reach snapshot-build.
+      - name: Validate the pull request
+        id: pr
+        run: |
+          pr_json=$(gh api "repos/${GH_REPO}/pulls/${PR_NUMBER}")
+          reject() {
+            echo "reason=$1" >> "$GITHUB_OUTPUT"
+            echo "::error::$1"
+            exit 1
+          }
+          if [ "$(jq -r .state <<<"$pr_json")" != "open" ]; then
+            reject "Snapshots need an open pull request."
+          fi
+          if [ "$(jq -r .head.repo.full_name <<<"$pr_json")" != "$GH_REPO" ]; then
+            reject "Snapshots are restricted to branches in ${GH_REPO}, not forks."
+          fi
+          echo "sha=$(jq -r .head.sha <<<"$pr_json")" >> "$GITHUB_OUTPUT"
+
+  snapshot-build:
+    name: Snapshot build
+    needs: snapshot-request
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # This job runs code from the pull request. It gets a read-only token, no id-token,
+    # and no dependency cache.
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the pull request head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.snapshot-request.outputs.sha }}
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Everything a snapshot needs is set here, so a branch needs nothing new. The patch
+      # changeset gives a branch with no pending bump a version of its own.
+      - name: Version the snapshot
+        run: |
+          jq '.changelog = false | .snapshot = {useCalculatedVersion: true, prereleaseTemplate: "{tag}.v{datetime}"}' \
+            .changeset/config.json > "$RUNNER_TEMP/changeset-config.json"
+          mv "$RUNNER_TEMP/changeset-config.json" .changeset/config.json
+          printf -- "---\n'@clerk/mcp-tools': patch\n---\n\nSnapshot release\n" > .changeset/snapshot-temp.md
+          pnpm changeset version --snapshot snapshot
+
+      - name: Build
+        run: pnpm run build
+
+      - name: Pack
+        run: pnpm pack --pack-destination "$RUNNER_TEMP/snapshot"
+
+      - name: Upload the tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapshot-tarball
+          path: ${{ runner.temp }}/snapshot/*.tgz
+          if-no-files-found: error
+          retention-days: 1
