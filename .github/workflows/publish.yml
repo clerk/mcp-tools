@@ -196,8 +196,10 @@ jobs:
           name: snapshot-tarball
           path: snapshot
 
-      # The pull request controls package.json, so this job checks the result itself.
-      - name: Verify the tarball
+      # The build job ran code from the pull request, so nothing about the archive is
+      # trusted. One parser checks and unpacks it, and this job packs the checked files
+      # again: the package.json that is checked here is the one npm reads.
+      - name: Unpack and verify the tarball
         id: verify
         run: |
           shopt -s nullglob
@@ -206,9 +208,29 @@ jobs:
             echo "::error::Expected one tarball, found ${#files[@]}."
             exit 1
           fi
-          manifest=$(tar -xOf "${files[0]}" package/package.json)
-          name=$(jq -r .name <<<"$manifest")
-          version=$(jq -r .version <<<"$manifest")
+          python3 - "${files[0]}" unpacked <<'PY'
+          import os, sys, tarfile
+
+          src, dest = sys.argv[1], sys.argv[2]
+          seen = set()
+          with tarfile.open(src, "r:gz") as tar:
+              members = tar.getmembers()
+              for member in members:
+                  path = os.path.normpath(member.name)
+                  if not (member.isfile() or member.isdir()):
+                      sys.exit(f"::error::Refusing a tarball with a link or special file: {member.name!r}")
+                  if path != "package" and not path.startswith("package/"):
+                      sys.exit(f"::error::Refusing a tarball with an entry outside package/: {member.name!r}")
+                  if path in seen:
+                      sys.exit(f"::error::Refusing a tarball that lists an entry twice: {member.name!r}")
+                  if os.path.basename(path) == ".npmrc":
+                      sys.exit("::error::Refusing a tarball that carries an .npmrc.")
+                  seen.add(path)
+              tar.extractall(dest, members=members, filter="data")
+          PY
+          manifest=unpacked/package/package.json
+          name=$(jq -r .name "$manifest")
+          version=$(jq -r .version "$manifest")
           if [ "$name" != "@clerk/mcp-tools" ]; then
             echo "::error::Refusing to publish a package that is not @clerk/mcp-tools."
             exit 1
@@ -217,13 +239,17 @@ jobs:
             echo "::error::Refusing to publish a version that is not a snapshot prerelease."
             exit 1
           fi
-          echo "tarball=${files[0]}" >> "$GITHUB_OUTPUT"
+          # The pull request controls package.json, and npm lets publishConfig set the
+          # dist-tag and the registry. Replace it, so only this workflow chooses them.
+          jq '.publishConfig = {access: "public", tag: "snapshot"}' "$manifest" > "$RUNNER_TEMP/package.json"
+          mv "$RUNNER_TEMP/package.json" "$manifest"
+          # npm runs no lifecycle script when it publishes a tarball. When it publishes a
+          # directory, some npm versions run "prepare" even with --ignore-scripts.
+          tar -czf "$RUNNER_TEMP/verified.tgz" -C unpacked package
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
       - name: Publish
-        env:
-          TARBALL: ${{ steps.verify.outputs.tarball }}
-        run: npm publish "$TARBALL" --tag snapshot --access public --ignore-scripts
+        run: npm publish "$RUNNER_TEMP/verified.tgz" --tag snapshot --access public --ignore-scripts
 
       - name: Reply with the version
         env:
