@@ -90,6 +90,24 @@ const PINNED: Record<string, Surface> = {
       'McpClientStore',
     ],
   },
+  './events': {
+    values: ['MCP_EVENTS_EXTENSION', 'McpEventPublishError', 'clerkEvents'],
+    types: [
+      'ClerkEvents',
+      'ClerkEventsOptions',
+      'McpEventDeliveryMode',
+      'McpEventEquals',
+      'McpEventFilter',
+      'McpEventMatch',
+      'McpEventMatcher',
+      'McpEventNumericOp',
+      'McpEventPublication',
+      'McpEventScalar',
+      'McpEventTransform',
+      'McpEventType',
+      'PublishedMcpEvent',
+    ],
+  },
   './tools': {
     values: [
       'BrowserSessionError',

@@ -36,6 +36,11 @@
       "import": "./dist/client.mjs",
       "default": "./dist/client.mjs"
     },
+    "./events": {
+      "types": "./dist/events.d.mts",
+      "import": "./dist/events.mjs",
+      "default": "./dist/events.mjs"
+    },
     "./tools": {
       "types": "./dist/tools.d.mts",
       "import": "./dist/tools.mjs",

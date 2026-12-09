@@ -5,6 +5,7 @@ export default defineConfig({
     'client.ts',
     'server.ts',
     'tools.ts',
+    'events.ts',
     'next/index.ts',
     'next/client.ts',
     'express/index.ts',

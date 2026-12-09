@@ -408,6 +408,67 @@ The route knows who made each request, and `clerkInstrumentServer` sees each too
 
 With `reporting` on, `clerkInstrumentHandler` also reports each request it answers with a `401` or `403` challenge or a `421`: the reason, the status, the verifier's code for a rejected token, and the JSON-RPC method and tool name, read from a copy of the body. Only a `403`, whose token Clerk verified, carries the user, OAuth client, access token, and organization IDs. Reporting never retries. After a `429`, or a `503` with `Retry-After`, the SDK stops sending until the time `Retry-After` gives (60 seconds when there is none it can read, and an hour at most), and after a `403` for 5 minutes. Events still waiting or arriving in that time are dropped, not sent late.
 
+#### Delivering MCP events through Clerk
+
+`clerkEvents` from `@clerk/mcp-tools/events` adds the MCP events extension (`io.modelcontextprotocol/events`) to your server, with Clerk as the event store and dispatcher. Your backend publishes every event to Clerk as it happens, whether or not anyone has subscribed. Clerk matches each event against the subscriptions, delivers it to every matching webhook subscription with signed Standard Webhooks requests and retries, keeps it for 7 days for clients that poll or resume, and archives it.
+
+`listEvents` decides, for each signed-in user, which event types they may subscribe to and which events of each they receive:
+
+```ts
+import { clerkEvents } from '@clerk/mcp-tools/events';
+import { z } from 'zod';
+
+const events = clerkEvents({
+  async listEvents({ authInfo }) {
+    const userId = authInfo.extra.userId;
+    const orgIds = await db.orgIdsFor(userId);
+    return [
+      {
+        name: 'email.received',
+        description: 'A new email arrived in your mailbox',
+        match: { ownerId: userId },
+        transform: {
+          syntax: 'jmespath@1',
+          expression: '{ id: id, from: from.email, subject: subject }',
+        },
+        arguments: { mailbox: z.enum(['inbox', 'archive']).optional() },
+      },
+      {
+        name: 'invoice.paid',
+        description: 'An invoice of $1,000 or more was paid in one of your organizations',
+        match: { orgId: orgIds },
+        filter: { amount: [{ numeric: ['>=', 1000] }] },
+        delivery: ['webhook'],
+      },
+    ];
+  },
+});
+
+function createServer() {
+  const server = new McpServer({ name: 'acme-mcp', version: '1.0.0' });
+  events.mount(server);
+  // Register your tools, resources, and prompts
+  return server;
+}
+
+// Wherever the event happens
+await events.publish({ name: 'email.received', id: message.id, data: message });
+```
+
+- `mount` answers `events/list`, `events/subscribe`, `events/unsubscribe`, and `events/poll`, and advertises the extension when a client connects. Every other request reaches your server as before. These methods need a user Clerk authenticated through `clerkInstrumentHandler`, `mcpAuth`, or `withClerkMcpAuth`; other requests get a `Forbidden` error.
+- `listEvents` runs for `events/list`, `events/subscribe`, and `events/poll`, and its result is reused for the same access token for `listCacheMs`, 60 seconds by default. Clients see each type's name, description, `inputSchema`, and delivery modes, never its `match`, `filter`, or `transform`. On subscribe and poll, `mount` looks the type up again and sends them to Clerk with your secret key, so a client can't change them. Leave out a type the user may not use; a request for it gets `NotFound`.
+- `match` decides which events a user receives, by exact values in each event's `data`. Each key names a field and gives one value or a list of values, and a nested object reaches into a nested field. A field matches when its value, or any element of an array, equals one of them. Every field of an object must match, and a list of up to 4 objects matches any of them, such as `[{ name: 'foo', userId }, { name: 'bar', orgId }]`. Clerk indexes subscriptions by these values, so it finds an event's subscribers without checking every subscription.
+- A `match` field set to `undefined` or `[]` has no value, so its object is left out, and a type left with none is left out of the user's list: above, `invoice.paid` is offered only to users in an organization.
+- `filter` narrows `match` with any matcher. A field matches when its value, or any element of an array, equals one of the listed values or passes a listed `{ prefix }`, `{ numeric: [op, n] }` or `{ numeric: [op, n, op, n] }`, `{ exists }`, or `{ 'anything-but': [...] }`. Every field must match, and a top-level `$or` lists alternative patterns. The objects of `match` times the patterns of `$or` may be at most 4.
+- `transform` reshapes each matched event's `data` before a client receives it, so clients get only the fields they need. `{ syntax: 'jmespath@1', expression }` takes a [JMESPath](https://jmespath.site) expression, Community Edition 1.x. Matching uses the original `data`. The expression must produce an object, and Clerk leaves out an event it doesn't shape into one.
+- Each argument a client gives adds an equality on the field of the same name in `data`, so name arguments after the fields they narrow.
+- Clerk indexes an event type by at most 32 `match` fields. Subscriptions that match only on others are checked against every event, at most 100 distinct ones per type, and subscribing with another gets `ResourceExhausted` with `limit: 'unkeyed_filters'`. Match on the same few identifying fields, such as `ownerId` and `orgId`, across your types.
+- A `match`, `filter`, or `transform` Clerk rejects as malformed is your server's bug: the client gets `Internal error`, and the reason is logged as a `Clerk error:`.
+- Clients must refresh webhook subscriptions within a day, and each refresh runs `listEvents` again, so a user who loses access stops receiving events within a day at most. Polls keep nothing between calls: each reads the events Clerk kept for the type, the last 7 days, after the client's cursor, and runs `listEvents` again. A new webhook subscription and a poll without a cursor start with events published from then on, and a cursor works for both delivery modes of the same user and type.
+- An event's `id` is yours, such as the upstream's ID. Clerk ignores an ID it already stored for that event type in at least the last day, so `publish` can be retried safely. Publishing several events per call costs Clerk less than one per call. It retries by itself when Clerk is briefly unavailable, and throws `McpEventPublishError` when Clerk rejects the events.
+- Clerk verifies each webhook URL with a challenge before it delivers anything, refuses URLs that resolve to private addresses, and suspends a subscription whose endpoint keeps failing. Once the endpoint answers again, Clerk delivers the events it missed from the last 7 days, and sends a `gap` notice for any older than that. Deliveries can arrive out of order or more than once, each with a `webhook-id` to deduplicate on.
+- `secretKey` defaults to the `CLERK_SECRET_KEY` environment variable and `apiUrl` to `CLERK_API_URL`. Event `arguments` are Zod 4 schemas: from `zod` 4, or from `zod/v4` on 3.25. See [Collecting feedback from agents](#collecting-feedback-from-agents) for why `zod` belongs in your app's own dependencies.
+
 #### Collecting feedback from agents
 
 Agents that use your MCP server sometimes get blocked, need a workaround, or find a tool confusing. `submitFeedbackTool` from `@clerk/mcp-tools/tools` adds a `submit_feedback` tool that agents can call to report it. Reports are stored on your Clerk instance and shown on the instance's **Feedback** tab in the Clerk Dashboard.
@@ -1109,6 +1170,10 @@ For detailed documentation on server utilities and framework-specific implementa
 - [Express.js server guide](./express/README.md)
 - [Hono server guide](./hono/README.md)
 - [Next.js server guide](./next/README.md#building-an-mcp-server)
+
+#### Scope: `@clerk/mcp-tools/events`
+
+- `clerkEvents(options)`: Clerk-hosted MCP events for the event types `options.listEvents` returns for each user, each with the `match`, optional `filter`, and optional `transform` that decide which published events they receive and what they receive of each. Its `mount(server)` answers the `events/*` methods on an MCP server, and its `publish(events)` sends up to 100 events to Clerk, rejecting with a `McpEventPublishError` (with `status` and `code`) when Clerk refuses them. `MCP_EVENTS_EXTENSION` is the extension's identifier. See [Delivering MCP events through Clerk](#delivering-mcp-events-through-clerk).
 
 #### Scope: `@clerk/mcp-tools/tools`
 
