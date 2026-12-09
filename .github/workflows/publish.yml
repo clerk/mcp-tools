@@ -87,6 +87,8 @@ jobs:
       GH_REPO: ${{ github.repository }}
       PR_NUMBER: ${{ github.event.issue.number }}
       COMMENT_ID: ${{ github.event.comment.id }}
+      COMMENT_CREATED_AT: ${{ github.event.comment.created_at }}
+      LC_ALL: C
     steps:
       - name: Acknowledge the request
         run: gh api "repos/${GH_REPO}/issues/comments/${COMMENT_ID}/reactions" -f content=eyes --silent
@@ -107,7 +109,15 @@ jobs:
           if [ "$(jq -r .head.repo.full_name <<<"$pr_json")" != "$GH_REPO" ]; then
             reject "Snapshots are restricted to branches in ${GH_REPO}, not forks."
           fi
-          echo "sha=$(jq -r .head.sha <<<"$pr_json")" >> "$GITHUB_OUTPUT"
+          sha=$(jq -r .head.sha <<<"$pr_json")
+          # A guard against a push that lands between the comment and this step, so that
+          # the requester gets the commit they looked at. It is not a trust boundary: a
+          # commit date is set by whoever makes the commit.
+          head_committed_at=$(gh api "repos/${GH_REPO}/commits/${sha}" | jq -r .commit.committer.date)
+          if [[ "$head_committed_at" > "$COMMENT_CREATED_AT" ]]; then
+            reject "The pull request head moved after the request (${sha:0:7}). Review the new commits and comment again."
+          fi
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
   snapshot-build:
     name: Snapshot build
