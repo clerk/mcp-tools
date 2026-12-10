@@ -688,21 +688,21 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
         );
       }
 
-      await withHttpTraceparent(
-        req.get('traceparent'),
-        async () => {
-          if (typeof handler === 'function') {
-            await handler(req, res, next);
-            return;
-          }
-          nodeHandler ??= toNodeHandler(handler);
-          // `express.json()` has already read the stream, so the body comes from what it parsed
-          await (
-            await nodeHandler
-          )(req, res, req.body);
-        },
-        (end) => res.once('close', end),
-      );
+      await withHttpTraceparent(req.get('traceparent'), async (end) => {
+        if (end) {
+          if (res.closed) end();
+          else res.once('close', end);
+        }
+        if (typeof handler === 'function') {
+          await handler(req, res, next);
+          return;
+        }
+        nodeHandler ??= toNodeHandler(handler);
+        // `express.json()` has already read the stream, so the body comes from what it parsed
+        await (
+          await nodeHandler
+        )(req, res, req.body);
+      });
     } catch (error) {
       next(error);
     }

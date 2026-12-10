@@ -33,7 +33,7 @@ import {
   resolveReporting,
   withoutReporting,
 } from '../tool-call-reporting';
-import { withHttpTraceparent } from '../trace-context';
+import { withResponseTraceparent } from '../response-traceparent';
 
 export type { AICatalogHandlerOptions, ServerCardHandlerOptions };
 
@@ -517,7 +517,7 @@ export function clerkInstrumentHandler(
       env: { secretKey: process.env.CLERK_SECRET_KEY, apiUrl: process.env.CLERK_API_URL },
     });
 
-    const response = await withHttpTraceparent(req.headers.get('traceparent'), () =>
+    const response = await withResponseTraceparent(req.headers.get('traceparent'), () =>
       typeof handler === 'function'
         ? handler(req, { authInfo })
         : handler.fetch(req, { ...(authInfo && { authInfo }) }),
