@@ -1,4 +1,4 @@
-// The SDK 1.x deprecation, through the published surface: the built declarations of every adapter's
+// The handler deprecation, through the published surface: the built declarations of every adapter's
 // `streamableHttpHandler` carry `@deprecated`, and serving with it logs one warning per process.
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -18,7 +18,7 @@ import { withListening } from './mcp-harness';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 const DEPRECATION =
-  "`streamableHttpHandler` is the MCP SDK 1.x path (`@modelcontextprotocol/sdk`): it can't serve protocol revision 2026-07-28 or `server/discover`, so clients fall back to an older revision. Build the server with MCP SDK 2.x (`@modelcontextprotocol/server`) and serve the handler `createMcpHandler` returns with `clerkInstrumentHandler(handler, options)`. `streamableHttpHandler` will be removed in `@clerk/mcp-tools` 2.0.";
+  "If you use MCP SDK 1.x (`@modelcontextprotocol/sdk`), upgrade to MCP SDK 2.x (`@modelcontextprotocol/server`): SDK 1.x can't serve protocol revision 2026-07-28 or `server/discover`, so clients fall back to an older revision. On SDK 2.x, serve the handler `createMcpHandler` returns with `clerkInstrumentHandler(handler, options)`. `streamableHttpHandler` will be removed in `@clerk/mcp-tools` 2.0.";
 const WARNING = `Clerk warning: \`streamableHttpHandler\` is deprecated. ${DEPRECATION}`;
 
 const ADAPTERS = ['hono', 'express'] as const;
