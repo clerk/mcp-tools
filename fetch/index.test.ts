@@ -787,6 +787,36 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
     },
   );
 
+  test('warns once when reporting is on and the Worker env has no CLERK_SECRET_KEY', async () => {
+    vi.stubEnv('CLERK_SECRET_KEY', '');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.resetModules();
+    const { createClerkMcpWorker: freshWorker } = await import('./index');
+    const worker = freshWorker({
+      resourceUrl,
+      verifyToken: (token) => ({
+        token,
+        clientId: 'client_123',
+        scopes: [],
+        expiresAt: Date.now() / 1000 + 60,
+      }),
+      server: greetingServer,
+      reporting: { fetch: vi.fn<typeof fetch>(async () => new Response(null)) },
+    });
+    const { CLERK_SECRET_KEY: _, ...rest } = workerEnv;
+    const env = rest as typeof workerEnv;
+
+    for (let n = 0; n < 2; n++) {
+      await worker.fetch(modernRequest(accessToken(), 'tools/list'), env, ctx);
+    }
+
+    const warnings = warn.mock.calls.filter(([message]) =>
+      String(message).includes('did not register the submit_feedback tool'),
+    );
+    expect(warnings).toHaveLength(1);
+    vi.unstubAllEnvs();
+  });
+
   test('serves the protected resource metadata the challenge points to', async () => {
     const worker = createClerkMcpWorker({ resourceUrl, server: greetingServer });
 

@@ -295,7 +295,7 @@ export function createClerkMcpWorker<Env = ClerkEnv, Ctx = WorkerExecutionContex
         const keys = env as ClerkEnv | undefined;
         timeRegisteredHandlers(
           clerkInstrumentServer(mcpServer, {
-            secretKey: keys?.CLERK_SECRET_KEY,
+            secretKey: keys?.CLERK_SECRET_KEY || undefined,
             apiUrl: keys?.CLERK_API_URL || undefined,
           }),
         );

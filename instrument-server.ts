@@ -71,6 +71,7 @@ const observedTransports = new WeakSet<object>();
 
 type RegisteredFeedbackTool = { remove?: () => void };
 
+let warnedNoFeedbackKey = false;
 // The servers `submit_feedback` was already attempted on, so it happens at most once per server
 const feedbackAttempted = new WeakSet<object>();
 // The tool `clerkInstrumentServer` registered, so one the app registers later replaces it
@@ -100,7 +101,7 @@ const autoRegisteredFeedback = new WeakMap<object, RegisteredFeedbackTool>();
  * When it connects an `McpServer`, it also registers the `submit_feedback` tool from `submitFeedbackTool`, named
  * after the server, so agents can report gaps in your tools to your Clerk instance, before the MCP SDK connects. It
  * needs `zod`, and a secret key from `options.secretKey` or the `CLERK_SECRET_KEY` environment variable (with
- * `options.apiUrl` or `CLERK_API_URL`); without a key it skips the tool silently. It skips the tool too when the server
+ * `options.apiUrl` or `CLERK_API_URL`); without a key it skips the tool and logs one `Clerk warning:`, unless you passed `secretKey`. It skips the tool too when the server
  * already has one named `submit_feedback`, and a `submit_feedback` you register later replaces it. Pass
  * `{ tools: false }` or `{ tools: { feedback: false } }` to leave it out.
  * @param server - An MCP SDK `McpServer` or low-level `Server`
@@ -193,7 +194,16 @@ function registerFeedback(server: object, { secretKey, apiUrl }: ClerkInstrument
   if (feedbackAttempted.has(server)) return;
   if (typeof (server as { registerTool?: unknown }).registerTool !== 'function') return;
   const key = secretKey ?? envVar('CLERK_SECRET_KEY');
-  if (!key?.trim()) return;
+  if (!key?.trim()) {
+    // A `secretKey` that was passed, even blank, is deliberate. Servers are often created per request, so warn once.
+    if (secretKey === undefined && !warnedNoFeedbackKey) {
+      warnedNoFeedbackKey = true;
+      console.warn(
+        'Clerk warning: clerkInstrumentServer did not register the submit_feedback tool because no secret key was found. Set CLERK_SECRET_KEY, pass { secretKey }, or pass { tools: { feedback: false } } to turn the tool off',
+      );
+    }
+    return;
+  }
   feedbackAttempted.add(server);
   try {
     const info = (server as { server?: unknown }).server ?? server;
