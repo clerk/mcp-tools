@@ -768,7 +768,14 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
     const worker = createClerkMcpWorker({ resourceUrl, server: greetingServer });
 
     const res = await worker.fetch(new Request(RESOURCE_METADATA_URL), workerEnv, ctx);
+    const head = await worker.fetch(
+      new Request(RESOURCE_METADATA_URL, { method: 'HEAD' }),
+      workerEnv,
+      ctx,
+    );
 
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe('');
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({
       resource: resourceUrl,
@@ -946,6 +953,7 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
       expect(head.status).toBe(get.status);
       expect([...head.headers]).toEqual([...get.headers]);
       expect(head.body).toBeNull();
+      expect(await head.text()).toBe('');
     });
 
     test('answers a preflight and a 405 as the protected resource metadata route does', async () => {

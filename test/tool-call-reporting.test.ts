@@ -824,6 +824,52 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
     expectNoErrorText(sink);
   });
 
+  test.each(['before', 'after'])(
+    'reports invalid prompt arguments without handler time when instrumented %s registration',
+    async (order) => {
+      const sink = reportSink();
+      const callback = vi.fn(() => ({ messages: [] }));
+      const worker = serveWorker(
+        fetchEntry.createClerkMcpWorker({
+          resourceUrl: RESOURCE_URL,
+          clerkClient,
+          reporting: { fetch: sink.fetch },
+          server: () => {
+            const server = new McpServerV2({ name: 'acme-mcp', version: '1.0.0' });
+            if (order === 'before') clerkInstrumentServer(server);
+            server.registerPrompt(
+              'greet',
+              { argsSchema: z.object({ name: z.string() }) },
+              callback,
+            );
+            return server;
+          },
+        }),
+      );
+      const { client, connected } = connectOAuthClient(
+        new URL(RESOURCE_URL),
+        worker.fetch,
+        'token',
+      );
+      await connected;
+      await expect(client.getPrompt({ name: 'greet', arguments: {} })).rejects.toMatchObject({
+        code: -32602,
+      });
+      await client.close();
+      await worker.settled();
+
+      expect(callback).not.toHaveBeenCalled();
+      const prompts = sink.events('prompt_get');
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toMatchObject({
+        prompt_name: 'greet',
+        status: 'error',
+        error_code: 'jsonrpc:-32602',
+      });
+      expect(prompts[0]).not.toHaveProperty('handler_ms');
+    },
+  );
+
   test('reports the handler time of tools a factory registers after calling clerkInstrumentServer itself', async () => {
     const sink = reportSink();
     const worker = serveWorker(
