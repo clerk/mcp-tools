@@ -142,6 +142,7 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/fetch', () => {
     );
 
     expect(res.status).toBe(200);
+    expect(res.body).toBeNull();
     expect(res.headers.get('content-type')).toMatch(/^application\/json/);
     expect(res.headers.get('access-control-allow-origin')).toBe('*');
     expect(handler).not.toHaveBeenCalled();
@@ -875,6 +876,25 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
       expect(server).not.toHaveBeenCalled();
     });
 
+    test('answers HEAD with the GET status and headers but no body', async () => {
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(clerkMetadata));
+      const worker = createClerkMcpWorker({ resourceUrl, server: greetingServer });
+      const get = await worker.fetch(
+        new Request(AUTHORIZATION_SERVER_METADATA_URL),
+        workerEnv,
+        ctx,
+      );
+      const head = await worker.fetch(
+        new Request(AUTHORIZATION_SERVER_METADATA_URL, { method: 'HEAD' }),
+        workerEnv,
+        ctx,
+      );
+
+      expect(head.status).toBe(get.status);
+      expect([...head.headers]).toEqual([...get.headers]);
+      expect(head.body).toBeNull();
+    });
+
     test('answers a preflight and a 405 as the protected resource metadata route does', async () => {
       const fapi = vi.spyOn(globalThis, 'fetch');
       const worker = createClerkMcpWorker({ resourceUrl, server: greetingServer });
@@ -999,6 +1019,12 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
       }),
     ).toThrow(
       'Clerk error: createClerkMcpWorker from @clerk/mcp-tools/fetch handlerOptions must be an object of createMcpHandler options',
+    );
+  });
+
+  test('validates a relative resourceUrl before building the metadata route', () => {
+    expect(() => createClerkMcpWorker({ resourceUrl: '/mcp', server: greetingServer })).toThrow(
+      'Clerk error: createClerkMcpWorker from @clerk/mcp-tools/fetch resourceUrl must be an absolute http or https URL without credentials or a fragment',
     );
   });
 
