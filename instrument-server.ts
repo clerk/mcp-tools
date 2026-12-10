@@ -580,6 +580,7 @@ function observeTransport(transport: unknown, server: object) {
   observedTransports.add(target);
 
   const pending = new Map<string, PendingRequest>();
+  let closed = false;
   const lifetimes = new Map<string, { active: boolean }>();
   // Detached async work inherits the context, but must stop propagating it when its request ends.
   const endTrace = (key: string) => {
@@ -679,12 +680,13 @@ function observeTransport(transport: unknown, server: object) {
   target.onmessage = function (message, extra) {
     const preparation = tracePreparation;
     return preparation && preparation !== true
-      ? preparation.then(() => dispatchMessage.call(this, message, extra))
+      ? preparation.then(() => (closed ? undefined : dispatchMessage.call(this, message, extra)))
       : dispatchMessage.call(this, message, extra);
   };
 
   const { onclose } = target;
   target.onclose = function (...rest) {
+    closed = true;
     pending.clear();
     for (const key of lifetimes.keys()) endTrace(key);
     return onclose?.call(this, ...rest);
