@@ -91,8 +91,10 @@ const clerkInstrumentHandlerCallForm =
   'clerkInstrumentHandler(handler, { resourceUrl }), or as clerkInstrumentHandler(handler, { verifyToken }) to verify tokens with your own function';
 
 /**
- * Wraps a Worker's MCP handler so that every request needs a valid bearer token, and serves the RFC 9728 protected
- * resource metadata the challenge points to. By default Clerk verifies the OAuth access token, including that its
+ * Wraps a Worker's MCP handler and serves the RFC 9728 protected resource metadata the challenge points to.
+ * Discovery is public by default: a tokenless `tools/list` can read tool names and schemas. Set `discoverable: false`
+ * to require a valid bearer token for all MCP requests (and do not opt into `publicAccess`).
+ * By default Clerk verifies the OAuth access token, including that its
  * audience is this endpoint; pass `verifyToken` to verify tokens with your own function. It imports no MCP SDK, so
  * the handler can be the one `createMcpHandler` from `@modelcontextprotocol/server` returns, or any `fetch`-style
  * MCP handler.
