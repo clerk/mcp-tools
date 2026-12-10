@@ -1,6 +1,20 @@
 // Internal provenance shared by the server entry point and bearer authentication. Not a package export.
 import type { AuthInfo } from './mcp-types';
 
+import type { ClerkAuthInfo } from './server';
+
+/**
+ * Whether `authInfo` came from `toClerkAuthInfo` or the bearer authenticator's metadata copy of it, so its `clientId`
+ * and `extra.userId` are Clerk ids. Private object provenance is required: a hand-built or externally copied object
+ * with `extra.verifiedBy: 'clerk'` is not trusted. This does not verify a token; `toClerkAuthInfo` takes an already
+ * verified and audience-checked Clerk auth object.
+ */
+export function isClerkAuthInfo(authInfo: AuthInfo | undefined): authInfo is ClerkAuthInfo {
+  if (!authInfo || !hasClerkVerification(authInfo)) return false;
+  const userId = authInfo.extra?.userId;
+  return authInfo.extra?.verifiedBy === 'clerk' && typeof userId === 'string' && userId !== '';
+}
+
 const clerkVerified = new WeakSet<AuthInfo>();
 
 /**
