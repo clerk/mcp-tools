@@ -5,10 +5,10 @@ Utilities for serving an authenticated MCP endpoint from a plain `fetch` Worker,
 ## Installation
 
 ```bash
-npm install @clerk/mcp-tools @clerk/backend @modelcontextprotocol/server zod
+npm install @clerk/mcp-tools @clerk/backend @modelcontextprotocol/server
 ```
 
-These are optional peer dependencies, so the package manager doesn't install them for you or warn when one is missing. The `/fetch` entrypoint imports `zod/v4` even when you only use authentication. The package is ESM-only: it has no CommonJS build, so import it from an ES module.
+These are optional peer dependencies, so the package manager doesn't install them for you or warn when one is missing. Zod is installed automatically. The package is ESM-only: it has no CommonJS build, so import it from an ES module.
 
 `createClerkMcpWorker` serves MCP with `createMcpHandler` from `@modelcontextprotocol/server` (MCP SDK 2.x), which it loads on the first request. `clerkInstrumentHandler` imports no MCP SDK: it serves the handler `createMcpHandler` returns, or any `fetch`-style MCP handler. Install the SDK your handler is built with. The subpath's type declarations import no MCP SDK types, so a Worker without the SDK type-checks with `skipLibCheck` off.
 

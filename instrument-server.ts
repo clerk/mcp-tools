@@ -100,7 +100,7 @@ const autoRegisteredFeedback = new WeakMap<object, RegisteredFeedbackTool>();
  *
  * When it connects an `McpServer`, it also registers the `submit_feedback` tool from `submitFeedbackTool`, named
  * after the server, so agents can report gaps in your tools to your Clerk instance, before the MCP SDK connects. It
- * needs `zod`, and a secret key from `options.secretKey` or the `CLERK_SECRET_KEY` environment variable (with
+ * needs a secret key from `options.secretKey` or the `CLERK_SECRET_KEY` environment variable (with
  * `options.apiUrl` or `CLERK_API_URL`); without a key it skips the tool and logs one `Clerk warning:`. A blank `secretKey` counts as none. It skips the tool too when the server
  * already has one named `submit_feedback`, and a `submit_feedback` you register later replaces it. Pass
  * `{ tools: false }` or `{ tools: { feedback: false } }` to leave it out.
