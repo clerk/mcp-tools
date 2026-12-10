@@ -101,7 +101,7 @@ const autoRegisteredFeedback = new WeakMap<object, RegisteredFeedbackTool>();
  * When it connects an `McpServer`, it also registers the `submit_feedback` tool from `submitFeedbackTool`, named
  * after the server, so agents can report gaps in your tools to your Clerk instance, before the MCP SDK connects. It
  * needs `zod`, and a secret key from `options.secretKey` or the `CLERK_SECRET_KEY` environment variable (with
- * `options.apiUrl` or `CLERK_API_URL`); without a key it skips the tool and logs one `Clerk warning:`, unless you passed `secretKey`. It skips the tool too when the server
+ * `options.apiUrl` or `CLERK_API_URL`); without a key it skips the tool and logs one `Clerk warning:`. A blank `secretKey` counts as none. It skips the tool too when the server
  * already has one named `submit_feedback`, and a `submit_feedback` you register later replaces it. Pass
  * `{ tools: false }` or `{ tools: { feedback: false } }` to leave it out.
  * @param server - An MCP SDK `McpServer` or low-level `Server`
@@ -193,10 +193,11 @@ const envVar = (name: string): string | undefined => {
 function registerFeedback(server: object, { secretKey, apiUrl }: ClerkInstrumentServerOptions) {
   if (feedbackAttempted.has(server)) return;
   if (typeof (server as { registerTool?: unknown }).registerTool !== 'function') return;
-  const key = secretKey ?? envVar('CLERK_SECRET_KEY');
+  // A blank `secretKey` is no key, so the environment variable is used
+  const key = secretKey?.trim() ? secretKey : envVar('CLERK_SECRET_KEY');
   if (!key?.trim()) {
-    // A `secretKey` that was passed, even blank, is deliberate. Servers are often created per request, so warn once.
-    if (secretKey === undefined && !warnedNoFeedbackKey) {
+    // Servers are often created per request, so warn once
+    if (!warnedNoFeedbackKey) {
       warnedNoFeedbackKey = true;
       console.warn(
         'Clerk warning: clerkInstrumentServer did not register the submit_feedback tool because no secret key was found. Set CLERK_SECRET_KEY, pass { secretKey }, or pass { tools: { feedback: false } } to turn the tool off',
