@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 type InstrumentServer = typeof import('../instrument-server').clerkInstrumentServer;
 
-// Each test loads a fresh copy, so the first connect has to load the feedback tool, as a new process does
+// Each test loads a fresh copy, so no state is shared between tests
 async function freshInstrumentServer(): Promise<InstrumentServer> {
   vi.resetModules();
   return (await import('../instrument-server')).clerkInstrumentServer;
@@ -29,7 +29,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.doUnmock('../feedback');
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -89,6 +88,37 @@ describe('clerkInstrumentServer registers submit_feedback', () => {
     await first.close();
   });
 
+  test('with the secretKey and apiUrl options ahead of the environment', async () => {
+    vi.stubEnv('CLERK_SECRET_KEY', 'sk_test_from_env');
+    vi.stubEnv('CLERK_API_URL', 'https://env.example.com');
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({ id: 'fb_1', created_at: '2026-01-01T00:00:00Z' }),
+    );
+    vi.stubGlobal('fetch', fetchImpl);
+    const instrument = await freshInstrumentServer();
+    const server = instrument(new McpServer({ name: 'acme', version: '1' }), {
+      secretKey: 'sk_test_explicit',
+      apiUrl: 'https://explicit.example.com',
+    });
+    const client = await connectClient(server);
+    await client.callTool({
+      name: 'submit_feedback',
+      arguments: { kind: 'idea', task: 'Add a user', description: 'A tool would help' },
+    });
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect(String(url)).toMatch(/^https:\/\/explicit\.example\.com\//);
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer sk_test_explicit');
+  });
+
+  test('with no environment variables, from the secretKey option alone', async () => {
+    vi.stubEnv('CLERK_SECRET_KEY', '');
+    const instrument = await freshInstrumentServer();
+    const server = instrument(new McpServer({ name: 'acme', version: '1' }), {
+      secretKey: 'sk_test_explicit',
+    });
+    expect(await toolNames(await connectClient(server))).toEqual(['submit_feedback']);
+  });
+
   test('when an un-awaited connect is followed at once by a request', async () => {
     const instrument = await freshInstrumentServer();
     const server = instrument(new McpServer({ name: 'acme', version: '1' }));
@@ -140,21 +170,14 @@ describe('clerkInstrumentServer leaves submit_feedback out', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  test('when zod is missing, with one warning', async () => {
-    vi.doMock('../feedback', () => {
-      throw new Error("Cannot find package 'zod'");
-    });
+  test('without a key from options or the environment, silently', async () => {
+    vi.stubEnv('CLERK_SECRET_KEY', '');
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const instrument = await freshInstrumentServer();
-    for (const name of ['one', 'two']) {
-      const server = instrument(new McpServer({ name, version: '1' }));
-      server.registerTool('ping', {}, async () => ({ content: [] }));
-      expect(await toolNames(await connectClient(server))).toEqual(['ping']);
-    }
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0]![0]).toMatch(
-      /^Clerk warning: clerkInstrumentServer needs the zod package/,
-    );
+    const server = instrument(new McpServer({ name: 'acme', version: '1' }), { secretKey: '  ' });
+    server.registerTool('ping', {}, async () => ({ content: [] }));
+    expect(await toolNames(await connectClient(server))).toEqual(['ping']);
+    expect(warn).not.toHaveBeenCalled();
   });
 });
 

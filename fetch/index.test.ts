@@ -764,6 +764,29 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
     });
   });
 
+  test.each([
+    { reporting: true, tools: ['whoami', 'submit_feedback'] },
+    { reporting: false, tools: ['whoami'] },
+  ])(
+    'lists submit_feedback, built from the Worker env keys, only with reporting on (reporting: $reporting)',
+    async ({ reporting, tools }) => {
+      vi.stubEnv('CLERK_SECRET_KEY', '');
+      const worker = createClerkMcpWorker({
+        resourceUrl,
+        server: greetingServer,
+        reporting: reporting
+          ? { fetch: vi.fn<typeof fetch>(async () => new Response(null)) }
+          : false,
+      });
+
+      const res = await worker.fetch(modernRequest(accessToken(), 'tools/list'), workerEnv, ctx);
+
+      const { result } = await rpcMessage(res);
+      expect(result.tools.map((tool: { name: string }) => tool.name)).toEqual(tools);
+      vi.unstubAllEnvs();
+    },
+  );
+
   test('serves the protected resource metadata the challenge points to', async () => {
     const worker = createClerkMcpWorker({ resourceUrl, server: greetingServer });
 

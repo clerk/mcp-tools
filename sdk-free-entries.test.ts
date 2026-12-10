@@ -81,32 +81,6 @@ describe('server entry points', () => {
     expect(sdkImports('fetch/instrument-handler.ts', '@modelcontextprotocol/')).toEqual([]);
   });
 
-  // `clerkInstrumentServer` loads the feedback tool with `import()`, so `zod`, an optional peer, is not needed to use it
-  test('instrument-server.ts reaches zod through no static import', () => {
-    const seen = new Set<string>();
-    const pending = [join(root, 'instrument-server.ts')];
-    for (let file = pending.pop(); file; file = pending.pop()) {
-      if (seen.has(file)) continue;
-      seen.add(file);
-      const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest);
-      for (const statement of source.statements) {
-        if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue;
-        const specifier = statement.moduleSpecifier;
-        if (!specifier || !ts.isStringLiteral(specifier)) continue;
-        const typeOnly = ts.isImportDeclaration(statement)
-          ? statement.importClause?.isTypeOnly
-          : statement.isTypeOnly;
-        if (typeOnly) continue;
-        expect(specifier.text, `${relative(file)} imports zod`).not.toMatch(/^zod(\/|$)/);
-        const local = specifier.text.startsWith('.')
-          ? resolveLocal(file, specifier.text)
-          : undefined;
-        if (local) pending.push(local);
-      }
-    }
-    expect(seen.has(join(root, 'feedback.ts'))).toBe(false);
-  });
-
   test('the import scan finds the SDK where it is used', () => {
     expect(sdkImports('client.ts')).toContain(
       'client.ts imports @modelcontextprotocol/sdk/client/index.js',
