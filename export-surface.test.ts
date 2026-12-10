@@ -34,6 +34,7 @@ const SERVER: Surface = {
     'AICatalogOptions',
     'AICatalogTrustManifest',
     'ClerkAuthInfo',
+    'ClerkInstrumentServerOptions',
     'ClerkOAuthAuth',
     'ClerkOAuthClient',
     'InstrumentableMcpServer',
