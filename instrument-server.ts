@@ -49,6 +49,7 @@ type PendingRequest = { respond: (response: JsonRpcMessage) => void; cancel?: ()
 
 const instrumentedServers = new WeakSet<object>();
 const observedTransports = new WeakSet<object>();
+let tracePreparation: Promise<void> | true | undefined;
 
 /**
  * Lets Clerk see the tool calls and other requests of an MCP server that `clerkInstrumentHandler` serves, to report
@@ -96,7 +97,9 @@ export function clerkInstrumentServer<Server extends InstrumentableMcpServer>(
 
   (server as unknown as { connect: (...args: unknown[]) => Promise<unknown> }).connect =
     async function (this: unknown, transport: unknown, ...rest: unknown[]) {
-      await prepareMcpTraceContext();
+      const preparation = (tracePreparation ??= prepareMcpTraceContext().then(() => {
+        tracePreparation = true;
+      }));
       const target = transport as Partial<ObservableTransport> | null;
       const start = target?.start;
       let connectionTransport = transport;
@@ -129,6 +132,7 @@ export function clerkInstrumentServer<Server extends InstrumentableMcpServer>(
       try {
         const result = await connect.call(this, connectionTransport, ...rest);
         observeTransport(transport, server);
+        if (preparation !== true) await preparation;
         return result;
       } finally {
         restoreStart?.();
@@ -584,7 +588,7 @@ function observeTransport(transport: unknown, server: object) {
     lifetimes.delete(key);
   };
 
-  target.onmessage = function (message, extra) {
+  const dispatchMessage: NonNullable<ObservableTransport['onmessage']> = function (message, extra) {
     let trace: SelectedTrace | undefined;
     let lifetime: { active: boolean } | undefined;
     let key: string | undefined;
@@ -669,6 +673,14 @@ function observeTransport(transport: unknown, server: object) {
     } catch (error) {
       return fail(error);
     }
+  };
+
+  // The SDK must install its callbacks synchronously. Only the first dispatches wait for trace setup.
+  target.onmessage = function (message, extra) {
+    const preparation = tracePreparation;
+    return preparation && preparation !== true
+      ? preparation.then(() => dispatchMessage.call(this, message, extra))
+      : dispatchMessage.call(this, message, extra);
   };
 
   const { onclose } = target;
