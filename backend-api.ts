@@ -16,7 +16,9 @@ export type BackendApiOptions = {
 };
 
 export type BackendApiClient = {
-  /** POSTs `body` as JSON with the secret key. Shared batches opt out of request trace propagation. */
+  /**
+   * POSTs `body` as JSON with the secret key. Shared batches opt out of request trace propagation.
+   */
   post(path: string, body: unknown, options?: { propagateTrace: false }): Promise<Response>;
 };
 
