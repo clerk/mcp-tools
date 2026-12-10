@@ -35,6 +35,24 @@ afterEach(() => {
 });
 
 describe('clerkInstrumentServer registers submit_feedback', () => {
+  test.each([null, { secretKey: 1 }, { apiUrl: {} }, { tools: null }, { tools: { feedback: 1 } }])(
+    'rejects invalid options at setup',
+    async (options) => {
+      const instrument = await freshInstrumentServer();
+      expect(() =>
+        instrument(new McpServer({ name: 'app', version: '1' }), options as never),
+      ).toThrow(/Clerk error/);
+    },
+  );
+
+  test('snapshots feedback options at setup', async () => {
+    const instrument = await freshInstrumentServer();
+    const options = { tools: { feedback: true } };
+    const server = instrument(new McpServer({ name: 'app', version: '1' }), options);
+    options.tools.feedback = false;
+    expect(await toolNames(await connectClient(server))).toContain('submit_feedback');
+  });
+
   test('on the first connect of a process, and lists it', async () => {
     const instrument = await freshInstrumentServer();
     const server = instrument(new McpServer({ name: 'acme', version: '1.0.0' }));
@@ -88,9 +106,13 @@ describe('clerkInstrumentServer registers submit_feedback', () => {
     await first.close();
   });
 
-  test('with the secretKey and apiUrl options ahead of the environment', async () => {
+  test.each([
+    ['https://explicit.example.com', 'https://env.example.com', 'https://explicit.example.com'],
+    ['  ', 'https://env.example.com', 'https://env.example.com'],
+    ['', '  ', 'https://api.clerk.com'],
+  ])('resolves apiUrl %j with environment %j', async (apiUrl, envUrl, expected) => {
     vi.stubEnv('CLERK_SECRET_KEY', 'sk_test_from_env');
-    vi.stubEnv('CLERK_API_URL', 'https://env.example.com');
+    vi.stubEnv('CLERK_API_URL', envUrl);
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       Response.json({ id: 'fb_1', created_at: '2026-01-01T00:00:00Z' }),
     );
@@ -98,7 +120,7 @@ describe('clerkInstrumentServer registers submit_feedback', () => {
     const instrument = await freshInstrumentServer();
     const server = instrument(new McpServer({ name: 'acme', version: '1' }), {
       secretKey: 'sk_test_explicit',
-      apiUrl: 'https://explicit.example.com',
+      apiUrl,
     });
     const client = await connectClient(server);
     await client.callTool({
@@ -106,7 +128,7 @@ describe('clerkInstrumentServer registers submit_feedback', () => {
       arguments: { kind: 'idea', task: 'Add a user', description: 'A tool would help' },
     });
     const [url, init] = fetchImpl.mock.calls[0]!;
-    expect(String(url)).toMatch(/^https:\/\/explicit\.example\.com\//);
+    expect(new URL(String(url)).origin).toBe(expected);
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer sk_test_explicit');
   });
 
@@ -215,6 +237,8 @@ describe('clerkInstrumentServer with an app-registered submit_feedback', () => {
     async (when) => {
       const instrument = await freshInstrumentServer();
       const server = new McpServer({ name: 'acme', version: '1' });
+      vi.stubEnv('CLERK_SECRET_KEY', '');
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       if (when.startsWith('before')) server.registerTool('submit_feedback', {}, appTool);
       instrument(server);
       if (!when.startsWith('before')) server.registerTool('submit_feedback', {}, appTool);
@@ -222,6 +246,7 @@ describe('clerkInstrumentServer with an app-registered submit_feedback', () => {
       expect(await toolNames(client)).toEqual(['submit_feedback']);
       const result = await client.callTool({ name: 'submit_feedback', arguments: {} });
       expect(result.content).toEqual([{ type: 'text', text: 'app' }]);
+      expect(warn).not.toHaveBeenCalled();
     },
   );
 
