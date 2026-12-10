@@ -7,6 +7,12 @@ new package version.
 The release workflow turns pending changesets into a version PR. Merging that
 PR publishes the package and its corresponding Git tag.
 
+## Canary releases
+
+Pushes to `main` trigger prerelease publishing under the npm `canary` dist-tag.
+To try merged changes before the next stable release, run
+`pnpm add @clerk/mcp-tools@canary --save-exact`.
+
 ## Snapshot releases
 
 A snapshot publishes a pull request's head commit to npm so that you can try it in
