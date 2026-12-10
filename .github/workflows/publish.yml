@@ -75,6 +75,52 @@ jobs:
           HUSKY: '0'
           NPM_CONFIG_PROVENANCE: true
 
+  canary-release:
+    name: Canary release
+    if: github.event_name == 'push' && github.repository == 'clerk/mcp-tools'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Upgrade npm for trusted publishing
+        run: npx npm@11 install -g npm@11
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # A temporary patch changeset also gives pushes with no pending bump a canary version.
+      - name: Version the canary
+        run: |
+          jq '.changelog = false | .snapshot = {useCalculatedVersion: true, prereleaseTemplate: "{tag}.v{datetime}"}' \
+            .changeset/config.json > "$RUNNER_TEMP/changeset-config.json"
+          mv "$RUNNER_TEMP/changeset-config.json" .changeset/config.json
+          printf -- "---\n'@clerk/mcp-tools': patch\n---\n\nCanary release\n" > .changeset/canary-temp.md
+          pnpm changeset version --snapshot canary
+
+      - name: Build
+        run: pnpm run build
+
+      - name: Publish canary
+        run: pnpm changeset publish --tag canary --no-git-tag
+        env:
+          NPM_CONFIG_PROVENANCE: true
+
   # ── !snapshot ────────────────────────────────────────────────────────────────────────
   # The comment run (snapshot-dispatch) only starts a workflow_dispatch run of this file
   # on the default branch. In that run, three jobs split the trust. snapshot-request
