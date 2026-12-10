@@ -21,6 +21,16 @@ async function setup() {
 }
 
 const message = { id: 1, method: 'tools/list' };
+const traceparent = '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01';
+
+test.each([
+  { request: { headers: { traceparent } } },
+  { request: { headers: { get: 'not a method' } }, requestInfo: { headers: { traceparent } } },
+])('preserves trace selection with plain transport headers', async (extra) => {
+  const { server, transport } = await setup();
+  await server.connect(transport);
+  expect(transport.onmessage(message, extra)).toBe(traceparent);
+});
 
 test('discards messages queued for trace setup if the transport closes first', async () => {
   const { server, transport, onmessage } = await setup();
