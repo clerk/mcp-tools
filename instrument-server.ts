@@ -33,7 +33,7 @@ type JsonRpcMessage = {
 
 type TransportExtra = {
   authInfo?: unknown;
-  request?: Request;
+  request?: { headers?: Headers | Record<string, unknown> };
   requestInfo?: { headers?: Record<string, unknown> };
 };
 
@@ -562,6 +562,13 @@ function isUnknownTool(server: object, name: string): boolean {
   }
 }
 
+function requestTraceparent(headers: Headers | Record<string, unknown> | undefined) {
+  if (typeof headers?.get === 'function') return headers.get('traceparent');
+  return headers && 'traceparent' in headers && typeof headers.traceparent === 'string'
+    ? headers.traceparent
+    : undefined;
+}
+
 function requestKey(id: unknown): string | undefined {
   if (typeof id === 'number') return `n:${id}`;
   if (typeof id === 'string') return `s:${id}`;
@@ -603,7 +610,7 @@ function observeTransport(transport: unknown, server: object) {
         trace = selectMcpTrace(
           meta?.traceparent,
           context?.httpTraceparent ??
-            extra?.request?.headers.get('traceparent') ??
+            requestTraceparent(extra?.request?.headers) ??
             extra?.requestInfo?.headers?.traceparent ??
             currentHttpTraceparent(),
         );
