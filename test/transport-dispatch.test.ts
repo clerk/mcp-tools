@@ -32,6 +32,15 @@ test.each([
   expect(transport.onmessage(message, extra)).toBe(traceparent);
 });
 
+test('dispatches synchronously on the first connection after HTTP trace setup', async () => {
+  const { server, transport, withHttpTraceparent } = await setup();
+  await withHttpTraceparent(traceparent, async () => {
+    const connecting = server.connect(transport);
+    expect(transport.onmessage(message)).toBe(traceparent);
+    await connecting;
+  });
+});
+
 test('discards messages queued for trace setup if the transport closes first', async () => {
   const { server, transport, onmessage } = await setup();
   const connecting = server.connect(transport);
