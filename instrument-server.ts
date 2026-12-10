@@ -212,6 +212,34 @@ function timedHandler(callback: unknown): unknown {
 
 type Updatable = { update?: (updates: { callback: unknown }) => void };
 
+type RegisteredPrompt = {
+  argsSchema?: unknown;
+  handler?: unknown;
+  update?: (updates: { argsSchema: unknown; callback?: unknown }) => void;
+};
+
+// The SDK exposes the prompt handler but keeps its user callback in a closure. Ask it for a
+// handler that forwards already-validated arguments, then put the real schema outside the timer.
+const validatedPromptArgs = {
+  '~standard': { version: 1, vendor: 'clerk', validate: (value: unknown) => ({ value }) },
+};
+
+function timeRegisteredPrompt(prompt: RegisteredPrompt) {
+  const { argsSchema } = prompt;
+  if (!argsSchema) {
+    prompt.handler = timedHandler(prompt.handler);
+    return;
+  }
+  if (!prompt.update) return;
+  let callback: unknown;
+  try {
+    prompt.update({ argsSchema: validatedPromptArgs });
+    callback = timedHandler(prompt.handler);
+  } finally {
+    prompt.update({ argsSchema, callback });
+  }
+}
+
 // The values of one of the MCP SDK's registries, an object keyed by name or URI
 const registryEntries = <Entry>(registry: unknown): [string, Entry][] =>
   typeof registry === 'object' && registry !== null
@@ -258,14 +286,11 @@ export function timeRegisteredHandlers(server: object): void {
       }
       timeCallback(template, template.readCallback);
     }
-    // A prompt keeps only the handler the SDK built around its callback, so that handler is timed. A prompt
-    // registered after the call is already noted and its callback timed.
-    for (const [name, prompt] of registryEntries<{ handler?: unknown }>(
-      target._registeredPrompts,
-    )) {
+    // A prompt registered after instrumentation is already noted and its callback timed.
+    for (const [name, prompt] of registryEntries<RegisteredPrompt>(target._registeredPrompts)) {
       if (registered.prompts.has(name)) continue;
       registered.prompts.add(name);
-      prompt.handler = timedHandler(prompt.handler);
+      timeRegisteredPrompt(prompt);
     }
   } catch {}
 }
