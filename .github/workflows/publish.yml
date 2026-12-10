@@ -28,6 +28,9 @@ concurrency:
 # the pull request CI jobs restore. GitHub enforces the mode with a scoped cache token.
 cache-mode: none
 
+env:
+  RELEASE_NPM_VERSION: '11.21.3'
+
 jobs:
   release:
     if: github.event_name == 'push'
@@ -55,7 +58,7 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
 
       - name: Upgrade npm for trusted publishing
-        run: npx npm@11 install -g npm@11
+        run: npx "npm@$RELEASE_NPM_VERSION" install -g "npm@$RELEASE_NPM_VERSION"
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -99,7 +102,7 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
 
       - name: Upgrade npm for trusted publishing
-        run: npx npm@11 install -g npm@11
+        run: npx "npm@$RELEASE_NPM_VERSION" install -g "npm@$RELEASE_NPM_VERSION"
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -318,7 +321,7 @@ jobs:
       # An exact version: the manifest check below depends on which package.json fields
       # npm reads when it publishes.
       - name: Upgrade npm for trusted publishing
-        run: npx npm@11.21.3 install -g npm@11.21.3
+        run: npx "npm@$RELEASE_NPM_VERSION" install -g "npm@$RELEASE_NPM_VERSION"
 
       - name: Download the tarball
         uses: actions/download-artifact@v4
