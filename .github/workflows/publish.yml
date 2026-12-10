@@ -23,6 +23,11 @@ concurrency:
   group: ${{ github.event_name == 'push' && format('{0}-{1}', github.workflow, github.ref) || format('snapshot-{0}', github.run_id) }}
   cancel-in-progress: false
 
+# No job in this workflow gets access to the Actions cache. snapshot-build runs pull request
+# code in a run on the default branch. With cache access, that code could save entries that
+# the pull request CI jobs restore. GitHub enforces the mode with a scoped cache token.
+cache-mode: none
+
 jobs:
   release:
     if: github.event_name == 'push'
@@ -41,8 +46,8 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
 
-      # No dependency cache: snapshot-build runs pull request code in this branch's cache
-      # scope, so the job that publishes to "latest" does not restore one.
+      # No dependency cache: the workflow sets cache-mode to none, so the job that publishes
+      # to "latest" restores nothing that another run saved.
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -199,7 +204,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # This job runs code from the pull request. It gets a read-only token, no id-token,
-    # and no dependency cache.
+    # and no access to the Actions cache (see cache-mode above).
     permissions:
       contents: read
     steps:
