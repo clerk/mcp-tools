@@ -84,6 +84,30 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/fetch', () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
+  test('keeps the challenge when reporting has no key and the request body was consumed', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const handler = recordingHandler();
+    const authedHandler = clerkInstrumentHandler(handler, {
+      resourceUrl,
+      verifyToken: () => undefined,
+      discoverable: false,
+      reporting: true,
+    });
+    const request = mcpRequest();
+    await request.text();
+    expect(request.headers.has('content-length')).toBe(false);
+
+    const res = await authedHandler(request, {}, ctx);
+
+    expect(res.status).toBe(401);
+    expect(res.headers.get('www-authenticate')).toBe(
+      `Bearer resource_metadata="${RESOURCE_METADATA_URL}"`,
+    );
+    expect(handler).not.toHaveBeenCalled();
+    // Give an unhandled rejection from the background read a turn to surface in Vitest.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  });
+
   test('lists requiredScopes in the challenge scope', async () => {
     const authedHandler = clerkInstrumentHandler(recordingHandler(), {
       resourceUrl,
@@ -637,6 +661,35 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
     expect(server).not.toHaveBeenCalled();
   });
 
+  test.each([false, true])(
+    'returns no body for HEAD auth errors (verifier outage: %s)',
+    async (outage) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const options = {
+        resourceUrl,
+        discoverable: false,
+        verifyToken: () => {
+          throw new Error('database down');
+        },
+      };
+      const worker = createClerkMcpWorker({ ...options, server: greetingServer });
+      const handler = clerkInstrumentHandler(recordingHandler(), options);
+      for (const fetch of [worker.fetch, handler]) {
+        const init = outage ? { headers: { authorization: 'Bearer token' } } : {};
+        const get = await fetch(new Request(resourceUrl, init), workerEnv, ctx);
+        const head = await fetch(
+          new Request(resourceUrl, { ...init, method: 'HEAD' }),
+          workerEnv,
+          ctx,
+        );
+        expect(head.status).toBe(outage ? 500 : 401);
+        expect(head.status).toBe(get.status);
+        expect([...head.headers]).toEqual([...get.headers]);
+        expect(head.body).toBeNull();
+      }
+    },
+  );
+
   test('answers a CORS preflight to the MCP endpoint without the auth check', async () => {
     const server = vi.fn(greetingServer);
     const onAuthFailure = vi.fn();
@@ -915,6 +968,11 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
       expect(post.status).toBe(405);
       expect(post.headers.get('allow')).toBe('GET, HEAD, OPTIONS');
       expect(post.headers.get('cache-control')).toBe('no-store');
+      for (const res of [preflight, post]) {
+        expect(res.headers.get('access-control-expose-headers')).toBe(
+          'WWW-Authenticate, Mcp-Session-Id, Mcp-Protocol-Version',
+        );
+      }
       expect(fapi).not.toHaveBeenCalled();
     });
 

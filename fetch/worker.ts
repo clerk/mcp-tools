@@ -14,7 +14,7 @@ import {
   type McpAuthOptions,
   type WorkerExecutionContext,
   fetchInstrumentHandler,
-  metadataJsonResponse,
+  jsonResponse,
   metadataRoute,
 } from './instrument-handler';
 
@@ -274,7 +274,7 @@ export function createClerkMcpWorker<Env = ClerkEnv, Ctx = WorkerExecutionContex
     },
     fetch: async (request, env, ctx) => {
       if (new URL(request.url).pathname === AUTHORIZATION_SERVER_METADATA_PATH) {
-        return authorizationServerMetadataResponse(request, env);
+        return withMcpCorsHeaders(await authorizationServerMetadataResponse(request, env));
       }
       // A preflight never carries the token, so it is answered before the auth check, and neither reported nor
       // passed to `onAuthFailure`. The metadata route answers its own.
@@ -299,7 +299,7 @@ async function authorizationServerMetadataResponse(request: Request, env: unknow
   const answer = await authorizationServerMetadataAnswer({
     publishableKey: (env as ClerkEnv | undefined)?.CLERK_PUBLISHABLE_KEY,
   });
-  return metadataJsonResponse(request.method, answer);
+  return jsonResponse(request.method, answer);
 }
 
 // What a browser-based MCP client reads from each answer: the challenge, and the 2025 session and protocol headers

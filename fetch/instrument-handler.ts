@@ -1,7 +1,6 @@
 import type { AuthInfo } from '../mcp-types';
 import {
   type ClerkEnv,
-  type MetadataAnswer,
   type MiddlewareAuthOptions,
   PROTECTED_RESOURCE_WELL_KNOWN,
   type ProtectedResourceMetadataOptions,
@@ -244,8 +243,7 @@ export function fetchInstrumentHandler<Env, Ctx>(
       body: () => readJsonBody(request),
     });
     if ('serverError' in result) {
-      const answer = serverErrorAnswer(result.serverError);
-      return Response.json(answer.body, { status: answer.status });
+      return jsonResponse(request.method, serverErrorAnswer(result.serverError));
     }
     if (!result.ok) {
       // The notification and the report must not delay the challenge or turn it into a server error
@@ -266,7 +264,7 @@ export function fetchInstrumentHandler<Env, Ctx>(
         } catch {}
         if (bodyRead) await bodyRead;
       }
-      return Response.json(result.body, result);
+      return jsonResponse(request.method, result);
     }
 
     const { authInfo } = result;
@@ -361,13 +359,16 @@ function metadataResponse(
     { resourceUrl, requiredScopes, challengeScopes },
     { publishableKey, url: request.url },
   );
-  return metadataJsonResponse(request.method, answer);
+  return jsonResponse(request.method, answer);
 }
 
 /**
- * Sends the same metadata status and JSON headers for HEAD as for GET, without a body (RFC 9110 section 9.3.2).
+ * Sends the same status and JSON headers for HEAD as for GET, without a body (RFC 9110 section 9.3.2).
  */
-export function metadataJsonResponse(method: string, answer: MetadataAnswer): Response {
+export function jsonResponse(
+  method: string,
+  answer: { status: number; body: unknown; headers?: Record<string, string> },
+): Response {
   if (method !== 'HEAD') return Response.json(answer.body, answer);
   return new Response(null, {
     status: answer.status,
