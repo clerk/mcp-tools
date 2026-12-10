@@ -1,4 +1,5 @@
 import type { AsyncLocalStorage } from 'node:async_hooks';
+import { suppressTracing } from '@opentelemetry/core';
 
 /**
  * Trace correlation for the current MCP request. These values are not authorization or identity.
@@ -75,12 +76,10 @@ function currentMcpTrace(): SelectedTrace | undefined {
 /**
  * Returns HTTP propagation options for a direct Clerk call, if there's an active MCP request.
  * Leave injection to the application's propagator when the MCP trace came from its active span.
- * Redirects could forward `traceparent` to another origin, so a traced request never follows one: `redirect: 'manual'`
- * hands back the 3xx (or an opaque redirect) for the caller to fail on like any non-2xx. `'error'` would do the same but
- * Cloudflare Workers rejects it with "Invalid redirect value, must be one of follow or manual".
+ * Traced requests inspect redirects rather than following them automatically across origins.
  * @returns The Clerk request options, or `undefined` outside an active MCP trace.
  */
-export function clerkRequestTraceOptions():
+function clerkRequestTraceOptions():
   | { headers?: { traceparent: string }; redirect: 'manual' }
   | undefined {
   const trace = currentMcpTrace();
@@ -90,6 +89,21 @@ export function clerkRequestTraceOptions():
       ...(!trace.fromActiveSpan && { headers: { traceparent: trace.context.traceparent } }),
     }
   );
+}
+
+/**
+ * Runs a direct Clerk fetch with one propagation owner: OpenTelemetry for app spans, or the SDK otherwise.
+ * @param run - The Clerk fetch, including any same-origin redirect hops.
+ * @param propagate - False for shared requests that do not belong to the current trace.
+ * @returns The fetch result.
+ */
+export function withClerkRequestTrace<T>(
+  run: (options: ReturnType<typeof clerkRequestTraceOptions>) => T,
+  propagate = true,
+): T {
+  const options = propagate ? clerkRequestTraceOptions() : undefined;
+  if (!options?.headers || !telemetry) return run(options);
+  return telemetry.context.with(suppressTracing(telemetry.context.active()), () => run(options));
 }
 
 /**

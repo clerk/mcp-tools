@@ -9,6 +9,7 @@ import {
   createMcpHandler,
 } from '@modelcontextprotocol/server';
 import { type Context, ROOT_CONTEXT, context, trace } from '@opentelemetry/api';
+import { W3CTraceContextPropagator } from '@opentelemetry/core';
 import express from 'express';
 import { Hono } from 'hono';
 import { createMcpHandler as createVercelMcpHandler } from 'mcp-handler';
@@ -2977,11 +2978,35 @@ test.each(['valid', 'invalid', 'absent'] as const)(
       }),
     ).toBe(true);
     const sink = reportSink();
-    const backendFetch = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+    // Undici instrumentation creates a client span and appends the W3C propagator's headers.
+    const sent: Headers[] = [];
+    const clientSpanId = '1111111111111111';
+    const instrumentFetch = (init: RequestInit | undefined) => {
+      const active = context.active();
+      const parent = trace.getSpanContext(active);
+      const headers = new Headers(init?.headers);
+      new W3CTraceContextPropagator().inject(
+        trace.setSpanContext(active, {
+          traceId: parent && trace.isSpanContextValid(parent) ? parent.traceId : 'f'.repeat(32),
+          spanId: clientSpanId,
+          traceFlags: 1,
+        }),
+        headers,
+        { set: (carrier, key, value) => carrier.append(key, value) },
+      );
+      sent.push(headers);
+    };
+    const backendFetch = vi.fn<typeof fetch>(async (_url, init) => {
+      instrumentFetch(init);
+      return new Response(null, { status: 204 });
+    });
     const client = createBackendApiClient('test', { secretKey: SECRET_KEY, fetch: backendFetch });
     const frontendFetch = vi.mocked(fetchFrontendApi);
     frontendFetch.mockClear();
-    frontendFetch.mockResolvedValueOnce(Response.json({ issuer: 'https://clerk.example.com' }));
+    frontendFetch.mockImplementationOnce(async (_url, init) => {
+      instrumentFetch(init);
+      return Response.json({ issuer: 'https://clerk.example.com' });
+    });
     let handlerTrace: unknown;
     const app = honoApp(
       sdkV2Handler(true, (server) => {
@@ -3035,6 +3060,11 @@ test.each(['valid', 'invalid', 'absent'] as const)(
         .toBe(valid ? null : META_TRACEPARENT);
       expect(init?.redirect).toBe('manual');
     }
+    const expectedHeader = valid ? `00-${traceId}-${clientSpanId}-01` : META_TRACEPARENT;
+    expect(sent.map((headers) => headers.get('traceparent'))).toEqual([
+      expectedHeader,
+      expectedHeader,
+    ]);
     const fields = valid ? { traceId, traceIdSource: 'caller' } : META_TRACE;
     expect(sink.events()).toEqual([
       expect.objectContaining({ type: 'tool_call', ...fields }),

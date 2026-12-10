@@ -3,7 +3,7 @@ import { hasClerkVerification, markClerkVerified } from './clerk-auth-info';
 import { fetchFrontendApi } from './frontend-api';
 import { deriveFapiUrl } from './publishable-key';
 import { assertPropertiesOmitResource } from './resource-metadata-properties';
-import { clerkRequestTraceOptions } from './trace-context';
+import { withClerkRequestTrace } from './trace-context';
 
 /**
  * The fields `toClerkAuthInfo` reads from Clerk's auth object for an OAuth access token, the result of
@@ -262,10 +262,12 @@ export async function fetchAuthorizationServerMetadata({
   try {
     // Bounded so that a Frontend API that accepts the connection but never answers gets the handler's 502 well before
     // a serverless platform's own timeout, instead of holding the request for the runtime's default of minutes
-    const res = await fetchFrontendApi(`${fapiUrl}/.well-known/oauth-authorization-server`, {
-      ...clerkRequestTraceOptions(),
-      signal: AbortSignal.timeout(AUTHORIZATION_SERVER_METADATA_TIMEOUT_MS),
-    });
+    const res = await withClerkRequestTrace((trace) =>
+      fetchFrontendApi(`${fapiUrl}/.well-known/oauth-authorization-server`, {
+        ...trace,
+        signal: AbortSignal.timeout(AUTHORIZATION_SERVER_METADATA_TIMEOUT_MS),
+      }),
+    );
     if (!res.ok) {
       throw new Error(
         `Clerk error: fetching authorization server metadata from ${fapiUrl} failed with status ${res.status}`,
