@@ -7,7 +7,7 @@ Next.js utilities for building both MCP servers and clients with authentication 
 For an MCP server, install these in your Next.js app:
 
 ```bash
-npm install @clerk/mcp-tools @clerk/nextjs mcp-handler @modelcontextprotocol/server zod
+npm install @clerk/mcp-tools @clerk/nextjs mcp-handler @modelcontextprotocol/server
 ```
 
 The server runs on `mcp-handler` 2.x with `@modelcontextprotocol/server` 2.3.0 or later, this package's minimum for SDK 2.x (`mcp-handler` itself accepts any 2.x release), and `zod` 4.2 or later. `clerkInstrumentHandler` verifies tokens with `clerkClient` from `@clerk/nextjs`, so an app that passes its own `verifyToken` can leave `@clerk/nextjs` out.

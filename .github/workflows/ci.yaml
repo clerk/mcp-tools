@@ -84,7 +84,7 @@ jobs:
       - run: pnpm install
       - run: pnpm test
 
-  # zod is a peer dependency (^3.25 || ^4.0) and the dev install is zod 4, so also run the suite on the lowest supported zod.
+  # zod is a runtime dependency (^3.25 || ^4.0) and the lockfile installs zod 4, so also run the suite on the lowest supported zod.
   test-zod-floor:
     runs-on: ubuntu-latest
     steps:
@@ -95,5 +95,5 @@ jobs:
           node-version: '24'
           cache: 'pnpm'
       - run: pnpm install
-      - run: pnpm add -D zod@3.25.27
+      - run: pnpm add -P zod@3.25.27
       - run: pnpm test

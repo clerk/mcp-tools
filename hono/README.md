@@ -14,7 +14,7 @@ These are optional peer dependencies, so the package manager doesn't install the
 
 `clerkInstrumentHandler` serves the handler `createMcpHandler` from `@modelcontextprotocol/server` 2.3.0 or later returns, or a function of your own that serves a web-standard request with its auth info, such as one on `@modelcontextprotocol/sdk` 1.x. On SDK 2.3.0 or later, its `scopeChallenge` step-up works through the handler; see [Per-tool scopes](#per-tool-scopes).
 
-The tools in `@clerk/mcp-tools/tools`, such as `submitFeedbackTool`, also import `zod` (3.25 or later, or 4), an optional peer dependency. Add it to your app's own dependencies, on the same major version your MCP SDK uses (4.2 or later for SDK 2), even though the SDK depends on it too: a package manager that doesn't hoist dependencies, such as Yarn PnP or pnpm with an isolated layout, can't resolve the SDK's copy from `@clerk/mcp-tools`.
+The prebuilt tools in `@clerk/mcp-tools/tools` use Zod, which is installed automatically.
 
 `clerkInstrumentHandler` builds its Clerk client with `createClerkClient` from `@clerk/backend`, from the `CLERK_SECRET_KEY` and `CLERK_PUBLISHABLE_KEY` environment variables, and `CLERK_API_URL`, `CLERK_API_VERSION`, and `CLERK_JWT_KEY` when they are set. It loads the package only when it builds that client, so an app that passes `clerkClient` or `verifyToken` doesn't need it.
 

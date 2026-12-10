@@ -8,7 +8,7 @@ Express.js utilities for building MCP servers with authentication support. These
 npm install @clerk/mcp-tools @clerk/express express@5 @modelcontextprotocol/server @modelcontextprotocol/node
 ```
 
-This package supports `express` 5, `@clerk/express` 2.1.70 or later, `@modelcontextprotocol/server` 2.3.0 or later, and `@modelcontextprotocol/node` 2.1.2 or later. The prebuilt tools in `@clerk/mcp-tools/tools` also need `zod` 3.25 or later, or 4: `npm install zod`.
+This package supports `express` 5, `@clerk/express` 2.1.70 or later, `@modelcontextprotocol/server` 2.3.0 or later, and `@modelcontextprotocol/node` 2.1.2 or later.
 
 `@modelcontextprotocol/node` is only for serving the handler that `createMcpHandler` from `@modelcontextprotocol/server` returns, which `clerkInstrumentHandler` runs through its `toNodeHandler`. An app on MCP SDK 1.x (`@modelcontextprotocol/sdk` 1.32.0 or later) passes an Express handler of its own instead, as in [MCP SDK 1.x](#mcp-sdk-1x), and doesn't need it. `@clerk/express` is only for verifying tokens with Clerk's default client, so an app that passes `verifyToken` or its own `clerkClient` doesn't need it.
 

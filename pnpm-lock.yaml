@@ -10,6 +10,10 @@ overrides:
 importers:
 
   .:
+    dependencies:
+      zod:
+        specifier: ^3.25 || ^4.0
+        version: 4.6.7
     devDependencies:
       '@changesets/cli':
         specifier: ^2.29.4
@@ -92,9 +96,6 @@ importers:
       vitest:
         specifier: ^4.1.4
         version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(vite@8.3.8(@types/node@24.19.2))
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
 
 packages:
 
