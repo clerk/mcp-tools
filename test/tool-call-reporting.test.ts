@@ -763,7 +763,7 @@ describe('tool handler outcomes', () => {
     expectNoErrorText(sink);
   });
 
-  test('report tools registered before clerkInstrumentServer from the response alone', async () => {
+  test('time and classify tools registered before clerkInstrumentServer', async () => {
     const sink = reportSink();
     const app = honoApp(
       createMcpHandler(() => {
@@ -778,19 +778,12 @@ describe('tool handler outcomes', () => {
     await callFailingTools(app.fetch);
     await app.settled();
 
-    expect(outcomesOf(sink)).toEqual(
-      FAILING_TOOLS.map((tool_name) => ({
-        tool_name,
-        status: 'error',
-        error_code: undefined,
-        handler_ms: undefined,
-      })),
-    );
+    expect(outcomesOf(sink)).toEqual(instrumentedOutcomes);
     expectGoldenShape(sink.bodies);
     expectNoErrorText(sink);
   });
 
-  test('time only the tools registered after clerkInstrumentServer on the same server', async () => {
+  test('time tools registered both before and after clerkInstrumentServer on the same server', async () => {
     const sink = reportSink();
     const crash = async () => {
       throw new TypeError(THROWN_TEXT);
@@ -811,7 +804,12 @@ describe('tool handler outcomes', () => {
 
     await vi.waitFor(() => expect(sink.calls()).toHaveLength(2), { timeout: 3000 });
     expect(outcomesOf(sink)).toEqual([
-      { tool_name: 'before', status: 'error', error_code: undefined, handler_ms: undefined },
+      {
+        tool_name: 'before',
+        status: 'error',
+        error_code: 'thrown:TypeError',
+        handler_ms: expect.any(Number),
+      },
       {
         tool_name: 'after',
         status: 'error',
@@ -1243,7 +1241,7 @@ describe.each<{
 });
 
 describe('request reports', () => {
-  test('name resources and prompts registered before clerkInstrumentServer only from the request', async () => {
+  test('name and time resources and prompts registered before clerkInstrumentServer', async () => {
     const sink = reportSink();
     const app = honoApp(
       createMcpHandler(() => {
@@ -1258,35 +1256,484 @@ describe('request reports', () => {
     await useEverything(app.fetch);
     await app.settled();
 
-    const reads = sink.events('resource_read');
+    expect(sink.events()).toEqual(expectedRequestEvents({}));
+    expectGoldenShape(sink.bodies);
+    expectNoRequestData(sink);
+  });
+
+  test('time legacy tool, resource, and prompt registered before clerkInstrumentServer on MCP SDK 1.x', async () => {
+    const sink = reportSink();
+    const app = sdkV1ExpressApp((server) => {
+      server.tool('legacy_crash_tool', async () => {
+        throw new TypeError(THROWN_TEXT);
+      });
+      server.resource('legacy-config', 'config://legacy', async (uri) => ({
+        contents: [{ uri: uri.href, text: RESOURCE_TEXT }],
+      }));
+      server.resource(
+        'legacy-customer',
+        new ResourceTemplate('legacy://{customerId}', { list: undefined }),
+        async () => {
+          throw new RangeError(THROWN_TEXT);
+        },
+      );
+      server.prompt('legacy_greet', { name: z.string() }, ({ name }) => ({
+        messages: [{ role: 'user', content: { type: 'text', text: `Hello ${name}` } }],
+      }));
+      server.prompt('legacy_crash', () => {
+        throw new TypeError(THROWN_TEXT);
+      });
+      clerkInstrumentServer(server);
+    }, sink);
+
+    await withListening(app, async (baseUrl) => {
+      const { client, connected } = connectOAuthClient(
+        new URL(`${baseUrl}/mcp`),
+        (input, init) => fetch(input, withUserAgent(init)),
+        'token',
+      );
+      await connected;
+      await client.callTool({ name: 'legacy_crash_tool' });
+      await client.readResource({ uri: 'config://legacy' });
+      await expect(client.readResource({ uri: `legacy://${PRIVATE_ID}` })).rejects.toThrow();
+      await client.getPrompt({ name: 'legacy_greet', arguments: { name: PROMPT_ARGUMENT } });
+      await expect(client.getPrompt({ name: 'legacy_crash' })).rejects.toThrow();
+      await client.close();
+    });
+
+    await vi.waitFor(
+      () =>
+        expect(sink.events().filter((event) => event.type !== 'client_initialized')).toHaveLength(
+          5,
+        ),
+      { timeout: 3000 },
+    );
+    expect(outcomesOf(sink)).toEqual([
+      {
+        tool_name: 'legacy_crash_tool',
+        status: 'error',
+        error_code: 'thrown:TypeError',
+        handler_ms: expect.any(Number),
+      },
+    ]);
     expect(
-      reads.map(({ resource_uri_scheme, status, error_code }) => ({
-        resource_uri_scheme,
+      sink
+        .events('resource_read')
+        .map(({ resource_name, resource_uri_template, status, error_code, handler_ms }) => ({
+          resource_name,
+          resource_uri_template,
+          status,
+          error_code,
+          handler_ms,
+        })),
+    ).toEqual([
+      {
+        resource_name: 'legacy-config',
+        resource_uri_template: undefined,
+        status: 'success',
+        error_code: undefined,
+        handler_ms: expect.any(Number),
+      },
+      {
+        resource_name: 'legacy-customer',
+        resource_uri_template: 'legacy://{customerId}',
+        status: 'error',
+        error_code: 'thrown:RangeError',
+        handler_ms: expect.any(Number),
+      },
+    ]);
+    expect(
+      sink
+        .events('prompt_get')
+        .map(({ prompt_name, message_count, status, error_code, handler_ms }) => ({
+          prompt_name,
+          message_count,
+          status,
+          error_code,
+          handler_ms,
+        })),
+    ).toEqual([
+      {
+        prompt_name: 'legacy_greet',
+        message_count: 1,
+        status: 'success',
+        error_code: undefined,
+        handler_ms: expect.any(Number),
+      },
+      {
+        prompt_name: 'legacy_crash',
+        message_count: undefined,
+        status: 'error',
+        error_code: 'thrown:TypeError',
+        handler_ms: expect.any(Number),
+      },
+    ]);
+    expectNoRequestData(sink);
+  });
+
+  test('handle mixed-order resources and prompts and preserve jsonrpc:-32602 for pre-registered prompts', async () => {
+    const sink = reportSink();
+    const app = honoApp(
+      createMcpHandler(() => {
+        const server = new McpServerV2({ name: 'acme-mcp', version: '1.0.0' });
+        server.registerResource(
+          'before-config',
+          'config://before',
+          { mimeType: 'text/plain' },
+          async (uri) => ({ contents: [{ uri: uri.href, text: RESOURCE_TEXT }] }),
+        );
+        server.registerPrompt(
+          'before_prompt',
+          { argsSchema: z.object({ name: z.string() }) },
+          ({ name }) => {
+            if (name === 'boom') throw new RangeError(THROWN_TEXT);
+            return { messages: [{ role: 'user', content: { type: 'text', text: `Hi ${name}` } }] };
+          },
+        );
+        clerkInstrumentServer(server);
+        server.registerResource(
+          'after-config',
+          'config://after',
+          { mimeType: 'text/plain' },
+          async (uri) => ({ contents: [{ uri: uri.href, text: RESOURCE_TEXT }] }),
+        );
+        server.registerPrompt('after_prompt', {}, () => ({
+          messages: [{ role: 'user', content: { type: 'text', text: 'After' } }],
+        }));
+        return server;
+      }),
+      { reporting: { fetch: sink.fetch, secretKey: SECRET_KEY } },
+    );
+
+    const { client, connected } = connectOAuthClient(new URL(RESOURCE_URL), app.fetch, 'token');
+    await connected;
+    await client.readResource({ uri: 'config://before' });
+    await client.readResource({ uri: 'config://after' });
+    await expect(client.getPrompt({ name: 'before_prompt' })).rejects.toThrow();
+    await expect(
+      client.getPrompt({ name: 'before_prompt', arguments: { name: 'boom' } }),
+    ).rejects.toThrow();
+    await client.getPrompt({ name: 'after_prompt' });
+    await client.close();
+    await app.settled();
+
+    expect(
+      sink.events('resource_read').map(({ resource_name, status, handler_ms }) => ({
+        resource_name,
         status,
-        error_code,
+        handler_ms,
       })),
     ).toEqual([
-      { resource_uri_scheme: 'config', status: 'success', error_code: undefined },
-      { resource_uri_scheme: 'customers', status: 'success', error_code: undefined },
-      { resource_uri_scheme: 'secret', status: 'error', error_code: 'jsonrpc:-32602' },
-      { resource_uri_scheme: 'config', status: 'error', error_code: 'jsonrpc:-32603' },
+      { resource_name: 'before-config', status: 'success', handler_ms: expect.any(Number) },
+      { resource_name: 'after-config', status: 'success', handler_ms: expect.any(Number) },
     ]);
-    for (const read of reads) {
-      expect(read).not.toHaveProperty('resource_name');
-      expect(read).not.toHaveProperty('handler_ms');
-    }
     expect(
-      sink.events('prompt_get').map(({ prompt_name, error_code, handler_ms }) => ({
+      sink.events('prompt_get').map(({ prompt_name, status, error_code, handler_ms }) => ({
+        prompt_name,
+        status,
+        error_code,
+        handler_ms,
+      })),
+    ).toEqual([
+      {
+        prompt_name: 'before_prompt',
+        status: 'error',
+        error_code: 'jsonrpc:-32602',
+        handler_ms: undefined,
+      },
+      {
+        prompt_name: 'before_prompt',
+        status: 'error',
+        error_code: 'thrown:RangeError',
+        handler_ms: expect.any(Number),
+      },
+      {
+        prompt_name: 'after_prompt',
+        status: 'success',
+        error_code: undefined,
+        handler_ms: expect.any(Number),
+      },
+    ]);
+    expectNoRequestData(sink);
+  });
+
+  test('keep timing across update({ callback }) and argsSchema updates, and report removed handlers as not_found', async () => {
+    const v2Sink = reportSink();
+    const v2App = honoApp(
+      createMcpHandler(() => {
+        const server = new McpServerV2({ name: 'acme-mcp', version: '1.0.0' });
+        const preTool = server.registerTool('pre_tool', {}, async () => ({
+          content: [{ type: 'text', text: 'ok' }],
+        }));
+        const preRes = server.registerResource('pre-res', 'config://pre', {}, async (uri) => ({
+          contents: [{ uri: uri.href, text: 'ok' }],
+        }));
+        const prePrompt = server.registerPrompt('pre_prompt', {}, () => ({
+          messages: [{ role: 'user', content: { type: 'text', text: 'ok' } }],
+        }));
+        const schemaOnlyPrompt = server.registerPrompt('schema_only_prompt', {}, () => {
+          throw new RangeError(THROWN_TEXT);
+        });
+        const removedTool = server.registerTool('removed_tool', {}, async () => ({
+          content: [{ type: 'text', text: 'gone' }],
+        }));
+        const removedRes = server.registerResource(
+          'removed-res',
+          'config://removed',
+          {},
+          async (uri) => ({
+            contents: [{ uri: uri.href, text: 'gone' }],
+          }),
+        );
+        const removedPrompt = server.registerPrompt('removed_prompt', {}, () => ({
+          messages: [{ role: 'user', content: { type: 'text', text: 'gone' } }],
+        }));
+        clerkInstrumentServer(server);
+
+        preTool.update({
+          callback: async () => {
+            throw new RangeError(THROWN_TEXT);
+          },
+        });
+        preRes.update({
+          callback: async () => {
+            throw new TypeError(THROWN_TEXT);
+          },
+        });
+        prePrompt.update({
+          argsSchema: z.object({ name: z.string() }),
+          callback: () => {
+            throw new RangeError(THROWN_TEXT);
+          },
+        });
+        // Re-updating argsSchema without callback must also keep timing on pre-registered prompts
+        schemaOnlyPrompt.update({ argsSchema: z.object({ name: z.string() }) });
+        removedTool.remove();
+        removedRes.remove();
+        removedPrompt.remove();
+
+        const postPrompt = server.registerPrompt('post_prompt', {}, () => ({
+          messages: [{ role: 'user', content: { type: 'text', text: 'ok' } }],
+        }));
+        postPrompt.update({
+          callback: () => {
+            throw new TypeError(THROWN_TEXT);
+          },
+        });
+        return server;
+      }),
+      { reporting: { fetch: v2Sink.fetch, secretKey: SECRET_KEY } },
+    );
+
+    const { client, connected } = connectOAuthClient(new URL(RESOURCE_URL), v2App.fetch, 'token');
+    await connected;
+    await client.callTool({ name: 'pre_tool' });
+    await expect(client.callTool({ name: 'removed_tool' })).rejects.toThrow();
+    await expect(client.readResource({ uri: 'config://pre' })).rejects.toThrow();
+    await expect(client.readResource({ uri: 'config://removed' })).rejects.toThrow();
+    await expect(client.getPrompt({ name: 'pre_prompt' })).rejects.toThrow();
+    await expect(
+      client.getPrompt({ name: 'pre_prompt', arguments: { name: 'ada' } }),
+    ).rejects.toThrow();
+    await expect(client.getPrompt({ name: 'schema_only_prompt' })).rejects.toThrow();
+    await expect(
+      client.getPrompt({ name: 'schema_only_prompt', arguments: { name: 'ada' } }),
+    ).rejects.toThrow();
+    await expect(client.getPrompt({ name: 'removed_prompt' })).rejects.toThrow();
+    await expect(client.getPrompt({ name: 'post_prompt' })).rejects.toThrow();
+    await client.close();
+    await v2App.settled();
+
+    expect(outcomesOf(v2Sink)).toEqual([
+      {
+        tool_name: 'pre_tool',
+        status: 'error',
+        error_code: 'thrown:RangeError',
+        handler_ms: expect.any(Number),
+      },
+      {
+        tool_name: 'removed_tool',
+        status: 'error',
+        error_code: 'not_found',
+        handler_ms: undefined,
+      },
+    ]);
+    expect(
+      v2Sink
+        .events('resource_read')
+        .map(({ resource_name, resource_uri_scheme, error_code, handler_ms }) => ({
+          resource_name,
+          resource_uri_scheme,
+          error_code,
+          handler_ms,
+        })),
+    ).toEqual([
+      {
+        resource_name: 'pre-res',
+        resource_uri_scheme: undefined,
+        error_code: 'thrown:TypeError',
+        handler_ms: expect.any(Number),
+      },
+      {
+        resource_name: undefined,
+        resource_uri_scheme: 'config',
+        error_code: 'not_found',
+        handler_ms: undefined,
+      },
+    ]);
+    expect(
+      v2Sink.events('prompt_get').map(({ prompt_name, error_code, handler_ms }) => ({
         prompt_name,
         error_code,
         handler_ms,
       })),
     ).toEqual([
-      { prompt_name: 'greet', error_code: undefined, handler_ms: undefined },
-      { prompt_name: 'broken_prompt', error_code: 'jsonrpc:-32603', handler_ms: undefined },
-      { prompt_name: 'missing_prompt', error_code: 'jsonrpc:-32602', handler_ms: undefined },
+      { prompt_name: 'pre_prompt', error_code: 'jsonrpc:-32602', handler_ms: undefined },
+      {
+        prompt_name: 'pre_prompt',
+        error_code: 'thrown:RangeError',
+        handler_ms: expect.any(Number),
+      },
+      { prompt_name: 'schema_only_prompt', error_code: 'jsonrpc:-32602', handler_ms: undefined },
+      {
+        prompt_name: 'schema_only_prompt',
+        error_code: 'thrown:RangeError',
+        handler_ms: expect.any(Number),
+      },
+      { prompt_name: 'removed_prompt', error_code: 'not_found', handler_ms: undefined },
+      {
+        prompt_name: 'post_prompt',
+        error_code: 'thrown:TypeError',
+        handler_ms: expect.any(Number),
+      },
     ]);
-    expectNoRequestData(sink);
+    expectNoRequestData(v2Sink);
+
+    const v1Sink = reportSink();
+    const v1App = sdkV1ExpressApp((server) => {
+      const tool = server.tool('v1_tool', async () => ({
+        content: [{ type: 'text', text: 'ok' }],
+      }));
+      const res = server.resource('v1-res', 'config://v1', async (uri) => ({
+        contents: [{ uri: uri.href, text: 'ok' }],
+      }));
+      const prompt = server.prompt('v1_prompt', () => ({
+        messages: [{ role: 'user', content: { type: 'text', text: 'ok' } }],
+      }));
+      clerkInstrumentServer(server);
+      tool.update({
+        callback: async () => {
+          throw new TypeError(THROWN_TEXT);
+        },
+      });
+      res.update({
+        callback: async () => {
+          throw new RangeError(THROWN_TEXT);
+        },
+      });
+      prompt.update({
+        callback: () => {
+          throw new TypeError(THROWN_TEXT);
+        },
+      });
+    }, v1Sink);
+
+    await withListening(v1App, async (baseUrl) => {
+      const { client: v1Client, connected: v1Connected } = connectOAuthClient(
+        new URL(`${baseUrl}/mcp`),
+        (input, init) => fetch(input, withUserAgent(init)),
+        'token',
+      );
+      await v1Connected;
+      await v1Client.callTool({ name: 'v1_tool' });
+      await expect(v1Client.readResource({ uri: 'config://v1' })).rejects.toThrow();
+      await expect(v1Client.getPrompt({ name: 'v1_prompt' })).rejects.toThrow();
+      await v1Client.close();
+    });
+
+    await vi.waitFor(
+      () =>
+        expect(v1Sink.events().filter((event) => event.type !== 'client_initialized')).toHaveLength(
+          3,
+        ),
+      { timeout: 3000 },
+    );
+    expect(outcomesOf(v1Sink)).toEqual([
+      {
+        tool_name: 'v1_tool',
+        status: 'error',
+        error_code: 'thrown:TypeError',
+        handler_ms: expect.any(Number),
+      },
+    ]);
+    expect(
+      v1Sink.events('resource_read').map(({ resource_name, error_code, handler_ms }) => ({
+        resource_name,
+        error_code,
+        handler_ms,
+      })),
+    ).toEqual([
+      { resource_name: 'v1-res', error_code: 'thrown:RangeError', handler_ms: expect.any(Number) },
+    ]);
+    expect(
+      v1Sink.events('prompt_get').map(({ prompt_name, error_code, handler_ms }) => ({
+        prompt_name,
+        error_code,
+        handler_ms,
+      })),
+    ).toEqual([
+      { prompt_name: 'v1_prompt', error_code: 'thrown:TypeError', handler_ms: expect.any(Number) },
+    ]);
+    expectNoRequestData(v1Sink);
+  });
+
+  test('observe a transport when clerkInstrumentServer is called after server.connect(transport)', async () => {
+    const sink = reportSink();
+    const app = express();
+    app.use(express.json());
+    app.all(
+      '/mcp',
+      expressAdapter.clerkInstrumentHandler(
+        async (req, res) => {
+          const server = new McpServer({ name: 'acme-mcp', version: '1.0.0' });
+          server.registerTool('crash', { description: 'Throws' }, async () => {
+            throw new TypeError(THROWN_TEXT);
+          });
+          const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+          res.on('close', () => void transport.close());
+          await server.connect(transport);
+          clerkInstrumentServer(server);
+          await transport.handleRequest(req, res, req.body);
+        },
+        {
+          resourceUrl: RESOURCE_URL,
+          clerkClient,
+          reporting: { fetch: sink.fetch, secretKey: SECRET_KEY },
+        },
+      ),
+    );
+
+    await withListening(app, async (baseUrl) => {
+      const { client, connected } = connectOAuthClient(
+        new URL(`${baseUrl}/mcp`),
+        (input, init) => fetch(input, withUserAgent(init)),
+        'token',
+      );
+      await connected;
+      await client.callTool({ name: 'crash' });
+      await client.close();
+    });
+
+    await vi.waitFor(() => expect(sink.calls()).toHaveLength(1), { timeout: 3000 });
+    expect(outcomesOf(sink)).toEqual([
+      {
+        tool_name: 'crash',
+        status: 'error',
+        error_code: 'thrown:TypeError',
+        handler_ms: expect.any(Number),
+      },
+    ]);
+    expectNoErrorText(sink);
   });
 
   test('report a client by the clientInfo of server/discover on protocol revision 2026-07-28', async () => {

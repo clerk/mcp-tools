@@ -211,7 +211,7 @@ With `reporting`, Clerk records each tool call your MCP server answers: the tool
 It takes both calls from the [MCP Endpoint](#3-mcp-endpoint):
 
 - `clerkInstrumentHandler(handler, { ...options, reporting: true })` around the route knows who made each request.
-- `clerkInstrumentServer(server)` in the `mcp-handler` callback sees each tool call and the other requests below. It replaces `connect` on that server object only, and changes nothing a client sees. Call it before registering tools, resources, and prompts: it also wraps `registerTool`, `registerResource`, and `registerPrompt`, and `tool`, `resource`, and `prompt` on MCP SDK 1.x, to time each handler, tell a throw from a returned error, and name each resource read by the resource it matched. Anything registered before it, or whose callback is replaced with `update({ callback })`, is reported without them.
+- `clerkInstrumentServer(server)` in the `mcp-handler` callback sees each tool call and the other requests below. It wraps `connect` on that server object only (and observes any transport already connected to it), and changes nothing a client sees. It works whether called before or after registering tools, resources, and prompts, and across callbacks replaced with `update({ callback })`: on `McpServer`, it times each handler, tells a throw from a returned error, and names each resource read by the registered resource it matched.
 
 A POST whose server was never passed to `clerkInstrumentServer` logs a one-time `Clerk warning:`, and so does an instrumented server answering a call that the deprecated `withClerkMcpAuth` authenticated.
 

@@ -38,24 +38,23 @@ const observedTransports = new WeakSet<object>();
 
 /**
  * Lets Clerk see the tool calls and other requests of an MCP server that `clerkInstrumentHandler` serves, to report
- * them when its `reporting` option is on. Call it once on each server where it is created, before the server
- * connects: in the factory you give the MCP SDK's `createMcpHandler`, or in the callback of `createMcpHandler` from
- * `mcp-handler`. It changes nothing a client sees, and a second call on the same server does nothing.
+ * them when its `reporting` option is on. Call it once on each server: in the factory you give the MCP SDK's
+ * `createMcpHandler`, or in the callback of `createMcpHandler` from `mcp-handler`. It works whether called before or
+ * after registering tools, resources, and prompts, or after `server.connect(transport)` before messages arrive. It
+ * changes nothing a client sees, and a second call on the same server does nothing.
  *
- * It replaces `connect` on this server object only, then wraps the `onmessage` and `send` of each transport the server
- * connects to, so it works the same with every MCP SDK version and with servers that `mcp-handler` creates. Besides
- * tool calls, it reports each `initialize` (and, on protocol revision 2026-07-28, `server/discover`) with the client's
- * name and version, each list request with its item count, and each resource read and prompt get. A tool call that a
- * request without `clerkInstrumentHandler` sends with auth info, such as through `mcpAuth`, logs a one-time
- * `Clerk warning:`.
+ * It wraps `connect` on this server object only (and observes any transport already connected to it), then wraps the
+ * `onmessage` and `send` of each transport, so it works the same with every MCP SDK version and with servers that
+ * `mcp-handler` creates. Besides tool calls, it reports each `initialize` (and, on protocol revision 2026-07-28,
+ * `server/discover`) with the client's name and version, each list request with its item count, and each resource read
+ * and prompt get. A tool call that a request without `clerkInstrumentHandler` sends with auth info, such as through
+ * `mcpAuth`, logs a one-time `Clerk warning:`.
  *
- * It also wraps `registerTool`, `registerResource` and `registerPrompt`, and `tool`, `resource` and `prompt` on MCP
- * SDK 1.x, on this server object, so each handler registered after it reports how long it ran, and reports a handler
- * that threw as an error with the code `thrown:<ErrorClass>`, the error's class name and never its message. A resource
- * read is reported by the name and URI template of the resource registered after it that it matched, and otherwise by
- * the URI's scheme alone: the URI a client asked for is never sent. Anything registered before the call, or whose
- * callback is replaced with `update({ callback })`, is still reported, without the handler's time, and a throw looks
- * like a returned `isError` result or a JSON-RPC error.
+ * On `McpServer`, it also observes tool, resource, and prompt execution (including handlers registered before the call
+ * or updated later via `update({ callback })`), so each handler reports how long it ran, and reports a handler that
+ * threw as an error with the code `thrown:<ErrorClass>`, the error's class name and never its message. A resource read
+ * is reported by the name and URI template of the registered resource it matched, and otherwise by the URI's scheme
+ * alone: the URI a client asked for is never sent.
  * @param server - An MCP SDK `McpServer` or low-level `Server`
  * @returns The same server
  * @example
@@ -86,6 +85,9 @@ export function clerkInstrumentServer<Server extends InstrumentableMcpServer>(
       observeTransport(transport, server);
       return result;
     };
+  const lowLevel = (server as { server?: unknown }).server ?? server;
+  const existingTransport = (lowLevel as { transport?: unknown } | null)?.transport;
+  if (existingTransport) observeTransport(existingTransport, server);
   timeHandlers(server);
   return server;
 }
@@ -100,8 +102,7 @@ type HandlerExtra = {
   http?: { authInfo?: unknown };
 };
 
-// What was registered through the wrapped methods, to name a resource read by the resource it matched, and to tell a
-// read or prompt of nothing registered from another error
+// Fallback record for custom servers without McpServer's internal `_registered*` maps
 type Registered = {
   resources: Map<string, string>;
   templates: { name: string; template: string; match(uri: string): unknown }[];
@@ -111,6 +112,11 @@ type Registered = {
 const registries = new WeakMap<object, Registered>();
 // The protocol version each server answered `initialize` with, for the requests that follow on the same server
 const negotiatedVersions = new WeakMap<object, string>();
+const timedCallbacks = new WeakSet<Callback>();
+const wrappedUpdates = new WeakSet<Callback>();
+// Prompts whose inner callback is already timed (registered after instrumentation, or updated via `update({ callback })`),
+// so we don't double-wrap or re-wrap `entry.handler` around SDK 2.x argument validation.
+const wrappedPromptEntries = new WeakSet<object>();
 
 type UriTemplateLike = { match(uri: string): unknown; toString(): string };
 
@@ -121,30 +127,129 @@ const uriTemplateOf = (value: unknown): UriTemplateLike | undefined => {
     : undefined;
 };
 
-// Wraps the registration methods of this server object, on MCP SDK 1.x and 2.x, so each handler registered from now
-// on records its time and whether it threw into the request's context. It only records: the report is sent when the
-// response passes through the transport, and anything registered earlier is reported from that alone.
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null;
+
+function wrapUpdate(
+  entry: unknown,
+  onAfterUpdate?: (target: Record<string, unknown>, hadCallback: boolean) => void,
+) {
+  try {
+    if (!isPlainObject(entry)) return;
+    const originalUpdate = entry.update;
+    if (typeof originalUpdate !== 'function' || wrappedUpdates.has(originalUpdate as Callback)) {
+      return;
+    }
+    const wrappedUpdate: Callback = function (this: unknown, updates: unknown, ...rest: unknown[]) {
+      let hadCallback = false;
+      let nextUpdates = updates;
+      if (isPlainObject(updates) && typeof updates.callback === 'function') {
+        hadCallback = true;
+        nextUpdates = { ...updates, callback: timedHandler(updates.callback) };
+      }
+      const result = (originalUpdate as Callback).call(this, nextUpdates, ...rest);
+      try {
+        onAfterUpdate?.(entry, hadCallback);
+      } catch {}
+      return result;
+    };
+    wrappedUpdates.add(wrappedUpdate);
+    entry.update = wrappedUpdate;
+  } catch {}
+}
+
+function wrapRegisteredResource(entry: unknown) {
+  try {
+    if (!isPlainObject(entry)) return;
+    if (typeof entry.readCallback === 'function') {
+      entry.readCallback = timedHandler(entry.readCallback);
+    }
+    wrapUpdate(entry);
+  } catch {}
+}
+
+function wrapRegisteredPrompt(entry: unknown) {
+  try {
+    if (!isPlainObject(entry)) return;
+    if (typeof entry.callback === 'function') {
+      entry.callback = timedHandler(entry.callback);
+    } else if (typeof entry.handler === 'function' && !wrappedPromptEntries.has(entry)) {
+      entry.handler = timedHandler(entry.handler, { ignoreInvalidParams: true });
+    }
+    wrapUpdate(entry, (targetEntry, hadCallback) => {
+      if (hadCallback) {
+        wrappedPromptEntries.add(targetEntry);
+      } else if (
+        !wrappedPromptEntries.has(targetEntry) &&
+        typeof targetEntry.handler === 'function'
+      ) {
+        // SDK 2.x regenerates `entry.handler` from its closed-over callback on `update({ argsSchema })`
+        targetEntry.handler = timedHandler(targetEntry.handler, { ignoreInvalidParams: true });
+      }
+    });
+  } catch {}
+}
+
+// Wraps tool execution (`executeToolHandler` on McpServer, or `registerTool`/`tool` as fallback) and resource/prompt
+// handlers (retroactively for entries already registered, plus future registrations and `update()` calls).
 function timeHandlers(server: object) {
   const target = server as Record<string, unknown>;
   const registered: Registered = { resources: new Map(), templates: [], prompts: new Set() };
   registries.set(server, registered);
-  const note: Record<string, (args: unknown[]) => void> = {
-    registerResource: (args) => noteResource(registered, args),
-    resource: (args) => noteResource(registered, args),
-    registerPrompt: ([name]) => typeof name === 'string' && registered.prompts.add(name),
-    prompt: ([name]) => typeof name === 'string' && registered.prompts.add(name),
-  };
-  for (const method of ['registerTool', 'tool', ...Object.keys(note)]) {
+
+  let wrapsExecuteToolHandler = false;
+  try {
+    if (typeof target.executeToolHandler === 'function') {
+      target.executeToolHandler = timedHandler(target.executeToolHandler);
+      wrapsExecuteToolHandler = true;
+    }
+  } catch {}
+
+  try {
+    if (isPlainObject(target._registeredResources)) {
+      for (const entry of Object.values(target._registeredResources)) wrapRegisteredResource(entry);
+    }
+    if (isPlainObject(target._registeredResourceTemplates)) {
+      for (const entry of Object.values(target._registeredResourceTemplates)) {
+        wrapRegisteredResource(entry);
+      }
+    }
+    if (isPlainObject(target._registeredPrompts)) {
+      for (const entry of Object.values(target._registeredPrompts)) wrapRegisteredPrompt(entry);
+    }
+  } catch {}
+
+  const methods = [
+    ...(wrapsExecuteToolHandler ? [] : ['registerTool', 'tool']),
+    'registerResource',
+    'resource',
+    'registerPrompt',
+    'prompt',
+  ];
+  for (const method of methods) {
     const original = target[method];
     if (typeof original !== 'function') continue;
+    const isResource = method === 'registerResource' || method === 'resource';
+    const isPrompt = method === 'registerPrompt' || method === 'prompt';
     target[method] = function (this: unknown, ...args: unknown[]) {
       try {
-        note[method]?.(args);
+        if (isResource && !isPlainObject(target._registeredResources)) {
+          noteResource(registered, args);
+        } else if (isPrompt && !isPlainObject(target._registeredPrompts)) {
+          const [name] = args;
+          if (typeof name === 'string') registered.prompts.add(name);
+        }
       } catch {}
       // `registerTool` takes the callback third; every other method takes it last
       const index = method === 'registerTool' ? 2 : args.length - 1;
       args[index] = timedHandler(args[index]);
-      return (original as Callback).apply(this, args);
+      const entry = (original as Callback).apply(this, args);
+      if (isResource) wrapUpdate(entry);
+      if (isPrompt) {
+        if (isPlainObject(entry)) wrappedPromptEntries.add(entry);
+        wrapUpdate(entry, (targetEntry) => wrappedPromptEntries.add(targetEntry));
+      }
+      return entry;
     };
   }
 }
@@ -165,9 +270,10 @@ function noteResource(registered: Registered, [name, uriOrTemplate]: unknown[]) 
   });
 }
 
-function timedHandler(callback: unknown): unknown {
-  if (typeof callback !== 'function') return callback;
-  return function (this: unknown, ...args: unknown[]) {
+function timedHandler(callback: unknown, options?: { ignoreInvalidParams?: boolean }): unknown {
+  if (typeof callback !== 'function' || timedCallbacks.has(callback as Callback)) return callback;
+  const ignoreInvalidParams = options?.ignoreInvalidParams === true;
+  const wrapped: Callback = function (this: unknown, ...args: unknown[]) {
     let finish: ((thrown: { error: unknown } | undefined) => void) | undefined;
     try {
       const extra = args[args.length - 1] as HandlerExtra | null | undefined;
@@ -178,6 +284,14 @@ function timedHandler(callback: unknown): unknown {
     if (!finish) return (callback as Callback).apply(this, args);
     const done = (thrown: { error: unknown } | undefined) => {
       try {
+        if (
+          ignoreInvalidParams &&
+          thrown &&
+          isPlainObject(thrown.error) &&
+          thrown.error.code === -32602
+        ) {
+          return;
+        }
         finish(thrown);
       } catch {}
     };
@@ -203,12 +317,14 @@ function timedHandler(callback: unknown): unknown {
       },
     );
   };
+  timedCallbacks.add(wrapped);
+  return wrapped;
 }
 
 /**
- * Names a resource read by what it matched among the resources registered through `clerkInstrumentServer`: a fixed
- * resource by its name, and a template by its name and URI template. Otherwise only the URI's scheme is named. The URI
- * itself is never returned, since it can carry user data.
+ * Names a resource read by what it matched among the server's registered resources: a fixed resource by its name, and a
+ * template by its name and URI template. Otherwise only the URI's scheme is named. The URI itself is never returned,
+ * since it can carry user data.
  */
 function describeResource(
   server: object,
@@ -221,16 +337,67 @@ function describeResource(
   registered: boolean | undefined;
 } {
   if (typeof uri !== 'string') return { fields: {}, registered: undefined };
-  const registered = registries.get(server);
-  const known =
-    registered && (registered.resources.size > 0 || registered.templates.length > 0)
-      ? registered
-      : undefined;
   // The MCP SDK looks a resource up by the URI as `URL` serializes it
   let normalized: string | undefined;
   try {
     normalized = new URL(uri).toString();
   } catch {}
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(uri)?.[1]?.toLowerCase();
+  const schemeFields = scheme === undefined ? {} : { resource_uri_scheme: scheme };
+
+  try {
+    const {
+      _registeredResources: resources,
+      _registeredResourceTemplates: templates,
+      _resourceHandlersInitialized: answersReads,
+    } = server as {
+      _registeredResources?: unknown;
+      _registeredResourceTemplates?: unknown;
+      _resourceHandlersInitialized?: unknown;
+    };
+    if (isPlainObject(resources) || isPlainObject(templates)) {
+      if (normalized !== undefined) {
+        if (isPlainObject(resources)) {
+          const entry = Object.hasOwn(resources, normalized)
+            ? resources[normalized]
+            : Object.hasOwn(resources, uri)
+              ? resources[uri]
+              : undefined;
+          if (isPlainObject(entry) && typeof entry.name === 'string') {
+            return { fields: { resource_name: entry.name }, registered: true };
+          }
+        }
+        if (isPlainObject(templates)) {
+          for (const [name, entry] of Object.entries(templates)) {
+            const uriTemplate = uriTemplateOf(
+              isPlainObject(entry) ? entry.resourceTemplate : undefined,
+            );
+            if (!uriTemplate) continue;
+            let matched = false;
+            try {
+              matched = Boolean(uriTemplate.match(normalized));
+            } catch {}
+            if (matched) {
+              return {
+                fields: {
+                  resource_name: name,
+                  resource_uri_template: String(uriTemplate.toString()),
+                },
+                registered: true,
+              };
+            }
+          }
+        }
+      }
+      return { fields: schemeFields, registered: answersReads === true ? false : undefined };
+    }
+  } catch {}
+
+  const registered = registries.get(server);
+  const known =
+    registered && (registered.resources.size > 0 || registered.templates.length > 0)
+      ? registered
+      : undefined;
   if (known && normalized !== undefined) {
     const name = known.resources.get(normalized) ?? known.resources.get(uri);
     if (name !== undefined) return { fields: { resource_name: name }, registered: true };
@@ -248,9 +415,8 @@ function describeResource(
       };
     }
   }
-  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(uri)?.[1]?.toLowerCase();
   return {
-    fields: scheme === undefined ? {} : { resource_uri_scheme: scheme },
+    fields: schemeFields,
     registered: known ? false : undefined,
   };
 }
@@ -373,8 +539,7 @@ function observeMethod(server: object, method: string, params: Params): Observed
   if (method === 'prompts/get') {
     const name = asString(params?.name);
     if (name === undefined) return undefined;
-    const prompts = registries.get(server)?.prompts;
-    const registered = prompts && prompts.size > 0 ? prompts.has(name) : undefined;
+    const registered = isPromptRegistered(server, name);
     return (response) => {
       const messages = (response.result as Params)?.messages;
       return {
@@ -388,6 +553,20 @@ function observeMethod(server: object, method: string, params: Params): Observed
     };
   }
   return undefined;
+}
+
+function isPromptRegistered(server: object, name: string): boolean | undefined {
+  try {
+    const { _registeredPrompts: prompts, _promptHandlersInitialized: answersGets } = server as {
+      _registeredPrompts?: unknown;
+      _promptHandlersInitialized?: unknown;
+    };
+    if (isPlainObject(prompts)) {
+      return answersGets === true ? Object.hasOwn(prompts, name) : undefined;
+    }
+  } catch {}
+  const prompts = registries.get(server)?.prompts;
+  return prompts && prompts.size > 0 ? prompts.has(name) : undefined;
 }
 
 // The name the server was created with. The MCP SDK keeps it on `_serverInfo` in 1.x and 2.x, which has no public
