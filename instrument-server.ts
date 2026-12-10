@@ -128,13 +128,33 @@ export function clerkInstrumentServer<Server extends InstrumentableMcpServer>(
     );
   }
   if (instrumentedServers.has(server)) return server;
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('Clerk error: clerkInstrumentServer options must be an object');
+  }
+  const { secretKey, apiUrl, tools } = options;
+  if (secretKey !== undefined && typeof secretKey !== 'string')
+    throw new TypeError('Clerk error: secretKey must be a string');
+  if (apiUrl !== undefined && typeof apiUrl !== 'string')
+    throw new TypeError('Clerk error: apiUrl must be a string');
+  if (
+    tools !== undefined &&
+    tools !== false &&
+    (!tools ||
+      typeof tools !== 'object' ||
+      Array.isArray(tools) ||
+      (tools.feedback !== undefined && typeof tools.feedback !== 'boolean'))
+  )
+    throw new TypeError(
+      'Clerk error: tools must be false or an object with an optional boolean feedback flag',
+    );
+  const feedbackEnabled = tools !== false && tools?.feedback !== false;
   instrumentedServers.add(server);
 
   (server as unknown as { connect: (...args: unknown[]) => Promise<unknown> }).connect =
     async function (this: unknown, transport: unknown, ...rest: unknown[]) {
       const preparation = prepareMcpTraceContext();
-      if (options.tools !== false && options.tools?.feedback !== false) {
-        registerFeedback(server, options);
+      if (feedbackEnabled) {
+        registerFeedback(server, { secretKey, apiUrl });
       }
       const target = transport as Partial<ObservableTransport> | null;
       const start = target?.start;
@@ -193,6 +213,8 @@ const envVar = (name: string): string | undefined => {
 function registerFeedback(server: object, { secretKey, apiUrl }: ClerkInstrumentServerOptions) {
   if (feedbackAttempted.has(server)) return;
   if (typeof (server as { registerTool?: unknown }).registerTool !== 'function') return;
+  const tools = (server as { _registeredTools?: object })._registeredTools;
+  if (tools && Object.hasOwn(tools, SUBMIT_FEEDBACK_TOOL_NAME)) return;
   // A blank `secretKey` is no key, so the environment variable is used
   const key = secretKey?.trim() ? secretKey : envVar('CLERK_SECRET_KEY');
   if (!key?.trim()) {
@@ -207,16 +229,10 @@ function registerFeedback(server: object, { secretKey, apiUrl }: ClerkInstrument
   }
   feedbackAttempted.add(server);
   try {
-    const info = (server as { server?: unknown }).server ?? server;
-    const { name, version } =
-      (info as { _serverInfo?: { name?: unknown; version?: unknown } } | null)?._serverInfo ?? {};
     const tool = submitFeedbackTool({
       secretKey: key,
-      apiUrl: apiUrl ?? (envVar('CLERK_API_URL') || undefined),
-      server: {
-        name: typeof name === 'string' ? name : undefined,
-        version: typeof version === 'string' ? version : undefined,
-      },
+      apiUrl: apiUrl?.trim() || envVar('CLERK_API_URL')?.trim() || undefined,
+      server: serverInfoOf(server),
     });
     const registerTool = (server as { registerTool: Callback }).registerTool;
     const registered = registerTool.apply(server, tool) as RegisteredFeedbackTool | undefined;
@@ -633,10 +649,14 @@ function observeMethod(server: object, method: string, params: Params): Observed
 
 // The name the server was created with. The MCP SDK keeps it on `_serverInfo` in 1.x and 2.x, which has no public
 // accessor, so a server without it is reported without a name.
-function serverNameOf(server: object): string | undefined {
+function serverInfoOf(server: object) {
   const lowLevel = (server as { server?: unknown }).server ?? server;
-  const name = (lowLevel as { _serverInfo?: { name?: unknown } } | null)?._serverInfo?.name;
-  return typeof name === 'string' ? name : undefined;
+  const { name, version } =
+    (lowLevel as { _serverInfo?: { name?: unknown; version?: unknown } } | null)?._serverInfo ?? {};
+  return {
+    name: typeof name === 'string' ? name : undefined,
+    version: typeof version === 'string' ? version : undefined,
+  };
 }
 
 // Whether the server has no tool named `name`. The MCP SDK's `McpServer` keeps every tool it serves, however it was
@@ -723,7 +743,7 @@ function observeTransport(transport: unknown, server: object) {
         } else if (typeof toolName === 'string') {
           const finish = context.startToolCall(
             toolName,
-            serverNameOf(server),
+            serverInfoOf(server).name,
             key,
             protocolVersionOf(server, params as Params),
             trace,
@@ -745,7 +765,7 @@ function observeTransport(transport: unknown, server: object) {
         }
       } else if (context && typeof method === 'string' && key !== undefined) {
         const observed = observeRequest(server, method, params as Params);
-        const finish = observed && context.startRequest(serverNameOf(server), key, trace);
+        const finish = observed && context.startRequest(serverInfoOf(server).name, key, trace);
         if (observed && finish) {
           pending.set(key, {
             respond: (response) => {
