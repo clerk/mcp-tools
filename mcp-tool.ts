@@ -2,6 +2,12 @@
 import type { AuthInfo, ToolAnnotations } from './mcp-types';
 import type { z } from 'zod/v4';
 
+/**
+ * The name `submitFeedbackTool` registers the tool under. Use it to allowlist the tool or name it in server
+ * instructions before the tool is built.
+ */
+export const SUBMIT_FEEDBACK_TOOL_NAME = 'submit_feedback';
+
 export const OPEN_WORLD_WRITE_ANNOTATIONS: ToolAnnotations = {
   readOnlyHint: false,
   destructiveHint: false,

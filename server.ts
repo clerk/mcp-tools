@@ -389,7 +389,11 @@ export function isClerkAuthInfo(authInfo: AuthInfo | undefined): authInfo is Cle
 
 export { requireAdditionalScopes } from './scope-challenge';
 
-export { type InstrumentableMcpServer, clerkInstrumentServer } from './instrument-server';
+export {
+  type ClerkInstrumentServerOptions,
+  type InstrumentableMcpServer,
+  clerkInstrumentServer,
+} from './instrument-server';
 
 export { type McpTraceContext, getMcpTraceContext } from './trace-context';
 

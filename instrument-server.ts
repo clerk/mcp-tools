@@ -1,4 +1,6 @@
 // Observes the tool calls and other requests of an MCP server. Exported from the core subpath and every adapter.
+import { safeErrorName } from './backend-api';
+import { SUBMIT_FEEDBACK_TOOL_NAME } from './mcp-tool';
 import {
   PROTOCOL_VERSION_META_KEY,
   type RequestEventFields,
@@ -21,6 +23,17 @@ import {
  */
 export type InstrumentableMcpServer = {
   connect(...args: never[]): Promise<unknown>;
+};
+
+/**
+ * Options for `clerkInstrumentServer`.
+ */
+export type ClerkInstrumentServerOptions = {
+  /**
+   * Skips registering the `submit_feedback` tool. By default `clerkInstrumentServer` registers it when connecting an
+   * `McpServer`, if the `CLERK_SECRET_KEY` environment variable is set and the server has no tool of that name.
+   */
+  disableFeedback?: boolean;
 };
 
 type JsonRpcMessage = {
@@ -50,6 +63,19 @@ type PendingRequest = { respond: (response: JsonRpcMessage) => void; cancel?: ()
 const instrumentedServers = new WeakSet<object>();
 const observedTransports = new WeakSet<object>();
 
+type FeedbackModule = typeof import('./feedback');
+type RegisteredFeedbackTool = { remove?: () => void };
+
+// `./feedback` imports `zod`, an optional peer, so it is only loaded when a server first connects with feedback on
+let feedbackLoad: Promise<FeedbackModule | undefined> | undefined;
+let loadedFeedback: FeedbackModule | undefined;
+// The servers `submit_feedback` was already attempted on, so it happens at most once per server
+const feedbackAttempted = new WeakSet<object>();
+// The servers still loading `./feedback`: their transports hold messages until the tool is registered
+const feedbackRegistrations = new WeakMap<object, Promise<void>>();
+// The tool `clerkInstrumentServer` registered, so one the app registers later replaces it
+const autoRegisteredFeedback = new WeakMap<object, RegisteredFeedbackTool>();
+
 /**
  * Lets Clerk see the tool calls and other requests of an MCP server that `clerkInstrumentHandler` serves, to report
  * them when its `reporting` option is on. Call it once on each server where it is created, before the server
@@ -70,7 +96,15 @@ const observedTransports = new WeakSet<object>();
  * the URI's scheme alone: the URI a client asked for is never sent. Anything registered before the call, or whose
  * callback is replaced with `update({ callback })`, is still reported, without the handler's time, and a throw looks
  * like a returned `isError` result or a JSON-RPC error.
+ *
+ * When it connects an `McpServer`, it also registers the `submit_feedback` tool from `submitFeedbackTool`, named
+ * after the server, so agents can report gaps in your tools to your Clerk instance. It needs the `CLERK_SECRET_KEY`
+ * environment variable (and uses `CLERK_API_URL`, if set) and `zod`. Without the key it skips the tool silently, and
+ * without `zod` it skips it with one `Clerk warning:`. It skips the tool too when the server already has one named
+ * `submit_feedback`, and a `submit_feedback` you register later replaces it. Pass `{ disableFeedback: true }` to leave
+ * it out.
  * @param server - An MCP SDK `McpServer` or low-level `Server`
+ * @param options - See `ClerkInstrumentServerOptions`
  * @returns The same server
  * @example
  * ```ts
@@ -84,6 +118,7 @@ const observedTransports = new WeakSet<object>();
  */
 export function clerkInstrumentServer<Server extends InstrumentableMcpServer>(
   server: Server,
+  options: ClerkInstrumentServerOptions = {},
 ): Server {
   const connect = (server as { connect?: unknown } | null)?.connect;
   if (typeof connect !== 'function') {
@@ -97,6 +132,7 @@ export function clerkInstrumentServer<Server extends InstrumentableMcpServer>(
   (server as unknown as { connect: (...args: unknown[]) => Promise<unknown> }).connect =
     async function (this: unknown, transport: unknown, ...rest: unknown[]) {
       const preparation = prepareMcpTraceContext();
+      const registration = options.disableFeedback ? undefined : registerFeedback(server);
       const target = transport as Partial<ObservableTransport> | null;
       const start = target?.start;
       let connectionTransport = transport;
@@ -130,6 +166,7 @@ export function clerkInstrumentServer<Server extends InstrumentableMcpServer>(
         const result = await connect.call(this, connectionTransport, ...rest);
         observeTransport(transport, server);
         if (preparation) await preparation;
+        await registration;
         return result;
       } finally {
         restoreStart?.();
@@ -140,6 +177,94 @@ export function clerkInstrumentServer<Server extends InstrumentableMcpServer>(
 }
 
 type Callback = (this: unknown, ...args: unknown[]) => unknown;
+
+const envVar = (name: string): string | undefined => {
+  try {
+    return typeof process === 'undefined' ? undefined : process.env?.[name];
+  } catch {
+    return undefined;
+  }
+};
+
+const loadFeedback = () =>
+  (feedbackLoad ??= import('./feedback').then(
+    (feedback) => (loadedFeedback = feedback),
+    () => {
+      console.warn(
+        'Clerk warning: clerkInstrumentServer needs the zod package to register the submit_feedback tool, so it is not registered. Install zod, or pass { disableFeedback: true } to stop this warning',
+      );
+      return undefined;
+    },
+  ));
+
+// Starts registering `submit_feedback` on an `McpServer` that is about to connect. Once `./feedback` is loaded, the tool
+// is registered before the SDK connects, so the server never announces it. The first connect of a process has to
+// load it, and cannot wait: the SDK must set `onmessage` synchronously, so it connects first, and the promise this
+// returns, which the connect awaits and the transport's `onmessage` waits for, ends once the tool is registered. The
+// MCP SDK only allows a first tool to be registered after connecting when its tool handlers already exist, so those
+// are created first.
+function registerFeedback(server: object): Promise<void> | undefined {
+  if (feedbackAttempted.has(server)) return undefined;
+  const target = server as { registerTool?: unknown; setToolRequestHandlers?: unknown };
+  if (typeof target.registerTool !== 'function') return undefined;
+  const secretKey = envVar('CLERK_SECRET_KEY');
+  if (!secretKey?.trim()) return undefined;
+  feedbackAttempted.add(server);
+  if (loadedFeedback) {
+    registerFeedbackTool(server, loadedFeedback, secretKey);
+    return undefined;
+  }
+  try {
+    if (typeof target.setToolRequestHandlers === 'function') target.setToolRequestHandlers();
+  } catch {}
+  const registration = loadFeedback()
+    .then((feedback) => {
+      if (feedback) registerFeedbackTool(server, feedback, secretKey);
+    })
+    .finally(() => feedbackRegistrations.delete(server));
+  feedbackRegistrations.set(server, registration);
+  return registration;
+}
+
+function registerFeedbackTool(server: object, feedback: FeedbackModule, secretKey: string) {
+  try {
+    const { _registeredTools: tools } = server as { _registeredTools?: unknown };
+    if (
+      typeof tools === 'object' &&
+      tools !== null &&
+      Object.hasOwn(tools, SUBMIT_FEEDBACK_TOOL_NAME)
+    ) {
+      return;
+    }
+    const info = (server as { server?: unknown }).server ?? server;
+    const { name, version } =
+      (info as { _serverInfo?: { name?: unknown; version?: unknown } } | null)?._serverInfo ?? {};
+    const tool = feedback.submitFeedbackTool({
+      secretKey,
+      apiUrl: envVar('CLERK_API_URL') || undefined,
+      server: {
+        name: typeof name === 'string' ? name : undefined,
+        version: typeof version === 'string' ? version : undefined,
+      },
+    });
+    const registerTool = (server as { registerTool: Callback }).registerTool;
+    const registered = registerTool.apply(server, tool) as RegisteredFeedbackTool | undefined;
+    if (registered) autoRegisteredFeedback.set(server, registered);
+  } catch (error) {
+    // The SDK throws this for a tool the app registered while the feedback module was loading
+    if (error instanceof Error && /already registered/.test(error.message)) return;
+    console.warn(
+      `Clerk warning: clerkInstrumentServer could not register the submit_feedback tool (${safeErrorName(error)})`,
+    );
+  }
+}
+
+function dropAutoRegisteredFeedback(server: object) {
+  const registered = autoRegisteredFeedback.get(server);
+  if (!registered) return;
+  autoRegisteredFeedback.delete(server);
+  registered.remove?.();
+}
 
 // The last argument of a handler: `extra` on MCP SDK 1.x, `ctx` on 2.x
 type HandlerExtra = {
@@ -189,6 +314,12 @@ function timeHandlers(server: object) {
     target[method] = function (this: unknown, ...args: unknown[]) {
       try {
         note[method]?.(args);
+        if (
+          (method === 'registerTool' || method === 'tool') &&
+          args[0] === SUBMIT_FEEDBACK_TOOL_NAME
+        ) {
+          dropAutoRegisteredFeedback(server);
+        }
       } catch {}
       // `registerTool` takes the callback third; every other method takes it last
       const index = method === 'registerTool' ? 2 : args.length - 1;
@@ -680,11 +811,13 @@ function observeTransport(transport: unknown, server: object) {
     }
   };
 
-  // The SDK must install its callbacks synchronously. Only the first dispatches wait for trace setup.
+  // The SDK must install its callbacks synchronously. Only the first dispatches wait for trace setup, and for the
+  // `submit_feedback` registration when it had to load its module, so no request is answered without the tool.
   target.onmessage = function (message, extra) {
     const preparation = prepareMcpTraceContext();
-    return preparation
-      ? preparation.then(() => (closed ? undefined : dispatchMessage.call(this, message, extra)))
+    const waiting = [preparation, feedbackRegistrations.get(server)].filter((promise) => promise !== undefined);
+    return waiting.length > 0
+      ? Promise.all(waiting).then(() => (closed ? undefined : dispatchMessage.call(this, message, extra)))
       : dispatchMessage.call(this, message, extra);
   };
 

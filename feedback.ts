@@ -11,17 +11,15 @@ import {
   type McpToolExtra,
   type McpToolTuple,
   OPEN_WORLD_WRITE_ANNOTATIONS,
+  SUBMIT_FEEDBACK_TOOL_NAME,
   toolAuthInfo,
   toolError,
   toolResult,
 } from './mcp-tool';
 import { isClerkAuthInfo } from './server';
 
-/**
- * The name `submitFeedbackTool` registers the tool under. Use it to allowlist the tool or name it in server
- * instructions before the tool is built.
- */
-export const SUBMIT_FEEDBACK_TOOL_NAME = 'submit_feedback';
+// Defined in mcp-tool.ts so `clerkInstrumentServer` can name the tool without loading this module and its `zod` import.
+export { SUBMIT_FEEDBACK_TOOL_NAME };
 
 /**
  * The feedback kinds accepted by `submitFeedback` and `submitFeedbackTool`.
