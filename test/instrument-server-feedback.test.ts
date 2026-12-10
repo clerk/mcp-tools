@@ -110,6 +110,14 @@ describe('clerkInstrumentServer registers submit_feedback', () => {
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer sk_test_explicit');
   });
 
+  test('with a blank secretKey option, from the environment key, without a warning', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const instrument = await freshInstrumentServer();
+    const server = instrument(new McpServer({ name: 'acme', version: '1' }), { secretKey: '' });
+    expect(await toolNames(await connectClient(server))).toEqual(['submit_feedback']);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   test('with no environment variables, from the secretKey option alone', async () => {
     vi.stubEnv('CLERK_SECRET_KEY', '');
     const instrument = await freshInstrumentServer();
@@ -188,14 +196,14 @@ describe('clerkInstrumentServer leaves submit_feedback out', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  test('with a blank secretKey option, silently', async () => {
+  test('with a blank secretKey option and no environment key, with one warning', async () => {
     vi.stubEnv('CLERK_SECRET_KEY', '');
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const instrument = await freshInstrumentServer();
     const server = instrument(new McpServer({ name: 'acme', version: '1' }), { secretKey: '  ' });
     server.registerTool('ping', {}, async () => ({ content: [] }));
     expect(await toolNames(await connectClient(server))).toEqual(['ping']);
-    expect(warn).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 });
 
