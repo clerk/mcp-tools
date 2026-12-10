@@ -4,7 +4,9 @@ import type { AuthInfo } from '../mcp-types';
 import { type ClerkEnv, authorizationServerMetadataAnswer } from '../bearer-auth';
 import { methodAnswer } from '../discovery-response';
 import {
+  type ClerkInstrumentServerOptions,
   type InstrumentableMcpServer,
+  isFeedbackEnabled,
   instrumentWorkerServer,
   timeRegisteredHandlers,
 } from '../instrument-server';
@@ -130,6 +132,8 @@ export type ClerkMcpWorkerOptions<Env = ClerkEnv, Ctx = WorkerExecutionContext> 
 > & {
   server: ClerkMcpServerFactory<Env>;
   handlerOptions?: ClerkMcpHandlerOptions;
+  /** With reporting on, pass `false` or `{ feedback: false }` to skip automatic feedback registration. */
+  tools?: ClerkInstrumentServerOptions['tools'];
 };
 
 /**
@@ -232,7 +236,7 @@ function validateHandlerOptions(options: ClerkMcpHandlerOptions | undefined) {
  * and each 401, 403 or 421 as `clerkInstrumentHandler` does. Its tools, resources and prompts report how long their
  * handlers ran, and a handler that threw as a throw, although the factory registered them before the call. It also
  * registers the `submit_feedback` tool on each server, with the `CLERK_SECRET_KEY` and `CLERK_API_URL` of the Worker
- * `env`, so Workers get it only with `reporting` on.
+ * `env`, not reporting credentials. With reporting on, pass `tools: false` or `tools: { feedback: false }` to skip it.
  * @param options - The `server` factory, `handlerOptions` for `createMcpHandler`, such as `responseMode` and
  * `maxRequestBodySize`, and the options of `clerkInstrumentHandler`: `resourceUrl` (or
  * `verifyToken`), `requiredScopes`, `challengeScopes`, `discoverable`, `publicAccess`, `clerkClient`,
@@ -264,8 +268,9 @@ export function createClerkMcpWorker<Env = ClerkEnv, Ctx = WorkerExecutionContex
       `Clerk error: ${createClerkMcpWorkerCaller} needs a server factory. Call it as ${createClerkMcpWorkerCallForm}`,
     );
   }
-  const { server, handlerOptions, ...authOptions } = options;
+  const { server, handlerOptions, tools, ...authOptions } = options;
   validateHandlerOptions(handlerOptions);
+  const feedbackEnabled = isFeedbackEnabled(tools);
   // `fetchInstrumentHandler` below rejects a `reporting` that is not valid before any server is created
   const instrument = isReportingOn(authOptions.reporting);
 
@@ -292,7 +297,9 @@ export function createClerkMcpWorker<Env = ClerkEnv, Ctx = WorkerExecutionContex
         if (!instrument) return mcpServer;
         // The factory registered its tools before this call, so the handlers it registered are timed here
         // The Worker has no `process.env`, so `submit_feedback` gets the keys of its `env`
-        timeRegisteredHandlers(instrumentWorkerServer(mcpServer, env as ClerkEnv | undefined));
+        timeRegisteredHandlers(
+          instrumentWorkerServer(mcpServer, env as ClerkEnv | undefined, feedbackEnabled),
+        );
         return mcpServer;
       },
       (sdk) => ({ ...handlerOptions, bus: (bus ??= new sdk.InMemoryServerEventBus()) }),

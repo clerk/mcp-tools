@@ -66,7 +66,8 @@ type ObservableTransport = {
 // A request waiting for its response: what to report once it is sent, and, for a tool call, once the client cancels it
 type PendingRequest = { respond: (response: JsonRpcMessage) => void; cancel?: () => void };
 
-const instrumentedServers = new WeakSet<object>();
+// Presence marks the server as instrumented; the value controls automatic feedback at connect.
+const feedbackEnabledForServer = new WeakMap<object, boolean>();
 const observedTransports = new WeakSet<object>();
 
 type RegisteredFeedbackTool = { remove?: () => void };
@@ -127,7 +128,7 @@ export function clerkInstrumentServer<Server extends InstrumentableMcpServer>(
       'Clerk error: clerkInstrumentServer takes an MCP server, such as new McpServer(...) or the server mcp-handler passes to its callback',
     );
   }
-  if (instrumentedServers.has(server)) return server;
+  if (feedbackEnabledForServer.has(server)) return server;
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
     throw new TypeError('Clerk error: clerkInstrumentServer options must be an object');
   }
@@ -136,24 +137,12 @@ export function clerkInstrumentServer<Server extends InstrumentableMcpServer>(
     throw new TypeError('Clerk error: secretKey must be a string');
   if (apiUrl !== undefined && typeof apiUrl !== 'string')
     throw new TypeError('Clerk error: apiUrl must be a string');
-  if (
-    tools !== undefined &&
-    tools !== false &&
-    (!tools ||
-      typeof tools !== 'object' ||
-      Array.isArray(tools) ||
-      (tools.feedback !== undefined && typeof tools.feedback !== 'boolean'))
-  )
-    throw new TypeError(
-      'Clerk error: tools must be false or an object with an optional boolean feedback flag',
-    );
-  const feedbackEnabled = tools !== false && tools?.feedback !== false;
-  instrumentedServers.add(server);
+  feedbackEnabledForServer.set(server, isFeedbackEnabled(tools));
 
   (server as unknown as { connect: (...args: unknown[]) => Promise<unknown> }).connect =
     async function (this: unknown, transport: unknown, ...rest: unknown[]) {
       const preparation = prepareMcpTraceContext();
-      if (feedbackEnabled) {
+      if (feedbackEnabledForServer.get(server)) {
         registerFeedback(server, { secretKey, apiUrl });
       }
       const target = transport as Partial<ObservableTransport> | null;
@@ -200,6 +189,22 @@ export function clerkInstrumentServer<Server extends InstrumentableMcpServer>(
 
 type Callback = (this: unknown, ...args: unknown[]) => unknown;
 
+/** Validates the automatic tools option and snapshots whether to register feedback. */
+export function isFeedbackEnabled(tools: ClerkInstrumentServerOptions['tools']): boolean {
+  if (
+    tools !== undefined &&
+    tools !== false &&
+    (!tools ||
+      typeof tools !== 'object' ||
+      Array.isArray(tools) ||
+      (tools.feedback !== undefined && typeof tools.feedback !== 'boolean'))
+  )
+    throw new TypeError(
+      'Clerk error: tools must be false or an object with an optional boolean feedback flag',
+    );
+  return tools !== false && tools?.feedback !== false;
+}
+
 type FeedbackEnv = { CLERK_SECRET_KEY?: string; CLERK_API_URL?: string };
 const workerFeedbackEnv = new WeakMap<object, FeedbackEnv>();
 
@@ -207,9 +212,13 @@ const workerFeedbackEnv = new WeakMap<object, FeedbackEnv>();
 export function instrumentWorkerServer<Server extends InstrumentableMcpServer>(
   server: Server,
   env: FeedbackEnv | undefined,
+  feedbackEnabled: boolean,
 ): Server {
   workerFeedbackEnv.set(server, env ?? {});
-  return clerkInstrumentServer(server);
+  const result = clerkInstrumentServer(server);
+  // Either the factory or the Worker can opt out; never re-enable a factory-disabled tool.
+  if (!feedbackEnabled) feedbackEnabledForServer.set(server, false);
+  return result;
 }
 
 const envVar = (server: object, name: keyof FeedbackEnv): string | undefined => {
