@@ -604,16 +604,15 @@ export async function reportAuthFailure({
   body: unknown;
   env: { secretKey: string | undefined; apiUrl: string | undefined };
 }): Promise<((gatherMs?: number) => Promise<void> | undefined) | undefined> {
+  // The adapter already started the read. Observe its rejection even when no reporter will use the body.
+  const parsedBody = Promise.resolve(bodyOrPromise).catch(() => undefined);
   if (!reporting) return undefined;
   try {
     const reporter = reporterFor(caller, reporting, env);
     if (!reporter) return undefined;
     const occurredAt = Date.now();
     const { failure, status, authInfo } = answer;
-    let body: unknown;
-    try {
-      body = await bodyOrPromise;
-    } catch {}
+    const body = await parsedBody;
     const first = (Array.isArray(body) ? body[0] : body) as
       | { method?: unknown; params?: { name?: unknown; _meta?: Record<string, unknown> } | null }
       | null
