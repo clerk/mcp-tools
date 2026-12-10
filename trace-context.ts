@@ -19,9 +19,15 @@ let telemetry: typeof import('@opentelemetry/api') | undefined;
 let telemetryReady: Promise<unknown> | undefined;
 
 export function loadOpenTelemetry() {
-  return (telemetryReady ??= import('@opentelemetry/api')
-    .then((api) => (telemetry = api))
-    .catch(() => undefined));
+  return (telemetryReady ??= readOpenTelemetry());
+}
+
+async function readOpenTelemetry() {
+  try {
+    telemetry = await import('@opentelemetry/api');
+  } catch {
+    // The application need not install the optional peer.
+  }
 }
 
 export async function prepareMcpTraceContext() {
@@ -64,7 +70,7 @@ export function clerkRequestTraceOptions():
 }
 
 /**
- * Carries the adapter's anonymous HTTP header to dispatch without exposing an MCP context before a message exists.
+ * Carries the adapter's HTTP header to dispatch without exposing an MCP context before a message exists.
  * @param header - HTTP traceparent from the adapter
  * @param run - The adapter's handler
  * @param onEnd - Registers cleanup for a handler whose response can outlive its return, as in Express
@@ -91,7 +97,7 @@ export async function withHttpTraceparent<T>(
 
 /**
  * Reads the adapter header only during its dispatch, when the transport didn't supply one.
- * @returns The anonymous request's header, or `undefined` outside the adapter
+ * @returns The request's header, or `undefined` outside the adapter
  */
 export function currentHttpTraceparent(): string | undefined {
   const scope = storage?.getStore();

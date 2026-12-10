@@ -587,12 +587,10 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
       env: { secretKey: keys.CLERK_SECRET_KEY, apiUrl: keys.CLERK_API_URL },
     });
 
-    const response = await withHttpTraceparent(
-      authInfo ? undefined : request.headers.get('traceparent'),
-      () =>
-        typeof handler === 'function'
-          ? handler(request, { authInfo })
-          : handler.fetch(request, { ...(authInfo && { authInfo }) }),
+    const response = await withHttpTraceparent(request.headers.get('traceparent'), () =>
+      typeof handler === 'function'
+        ? handler(request, { authInfo })
+        : handler.fetch(request, { ...(authInfo && { authInfo }) }),
     );
     if (!context || !reporting) return response;
 

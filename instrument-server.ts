@@ -99,18 +99,39 @@ export function clerkInstrumentServer<Server extends InstrumentableMcpServer>(
       await prepareMcpTraceContext();
       const target = transport as Partial<ObservableTransport> | null;
       const start = target?.start;
+      let connectionTransport = transport;
+      let restoreStart: (() => void) | undefined;
       if (target && typeof start === 'function') {
-        target.start = function (...args) {
+        const observedStart = (...args: unknown[]) => {
           observeTransport(target, server);
-          return start.apply(this, args);
+          return start.apply(target, args);
         };
+        const hadOwnStart = Object.hasOwn(target, 'start');
+        if (Reflect.set(target, 'start', observedStart)) {
+          restoreStart = () => {
+            if (!hadOwnStart && Object.hasOwn(target, 'start'))
+              Reflect.deleteProperty(target, 'start');
+            else Reflect.set(target, 'start', start);
+          };
+        } else {
+          // A readonly start needs a separate receiver. Forward SDK callbacks and keep the real receiver for
+          // transport methods and accessors, including those that use private fields.
+          connectionTransport = new Proxy(Object.create(target) as object, {
+            get(_, key) {
+              if (key === 'start') return observedStart;
+              const value = Reflect.get(target, key);
+              return typeof value === 'function' ? value.bind(target) : value;
+            },
+            set: (_, key, value) => Reflect.set(target, key, value),
+          });
+        }
       }
       try {
-        const result = await connect.call(this, transport, ...rest);
+        const result = await connect.call(this, connectionTransport, ...rest);
         observeTransport(transport, server);
         return result;
       } finally {
-        if (target && typeof start === 'function') target.start = start;
+        restoreStart?.();
       }
     };
   timeHandlers(server);
