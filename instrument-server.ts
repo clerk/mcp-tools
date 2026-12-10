@@ -30,10 +30,11 @@ export type InstrumentableMcpServer = {
  */
 export type ClerkInstrumentServerOptions = {
   /**
-   * Skips registering the `submit_feedback` tool. By default `clerkInstrumentServer` registers it when connecting an
-   * `McpServer`, if the `CLERK_SECRET_KEY` environment variable is set and the server has no tool of that name.
+   * The tools `clerkInstrumentServer` registers on an `McpServer` when it connects. Omitted, `{}` and
+   * `{ feedback: true }` register `submit_feedback`, if the `CLERK_SECRET_KEY` environment variable is set and the
+   * server has no tool of that name. `false` registers no tools, and `{ feedback: false }` leaves out `submit_feedback`.
    */
-  disableFeedback?: boolean;
+  tools?: false | { feedback?: boolean };
 };
 
 type JsonRpcMessage = {
@@ -101,7 +102,7 @@ const autoRegisteredFeedback = new WeakMap<object, RegisteredFeedbackTool>();
  * after the server, so agents can report gaps in your tools to your Clerk instance. It needs the `CLERK_SECRET_KEY`
  * environment variable (and uses `CLERK_API_URL`, if set) and `zod`. Without the key it skips the tool silently, and
  * without `zod` it skips it with one `Clerk warning:`. It skips the tool too when the server already has one named
- * `submit_feedback`, and a `submit_feedback` you register later replaces it. Pass `{ disableFeedback: true }` to leave
+ * `submit_feedback`, and a `submit_feedback` you register later replaces it. Pass `{ tools: false }` or `{ tools: { feedback: false } }` to leave
  * it out.
  * @param server - An MCP SDK `McpServer` or low-level `Server`
  * @param options - See `ClerkInstrumentServerOptions`
@@ -132,7 +133,10 @@ export function clerkInstrumentServer<Server extends InstrumentableMcpServer>(
   (server as unknown as { connect: (...args: unknown[]) => Promise<unknown> }).connect =
     async function (this: unknown, transport: unknown, ...rest: unknown[]) {
       const preparation = prepareMcpTraceContext();
-      const registration = options.disableFeedback ? undefined : registerFeedback(server);
+      const registration =
+        options.tools === false || options.tools?.feedback === false
+          ? undefined
+          : registerFeedback(server);
       const target = transport as Partial<ObservableTransport> | null;
       const start = target?.start;
       let connectionTransport = transport;
@@ -191,7 +195,7 @@ const loadFeedback = () =>
     (feedback) => (loadedFeedback = feedback),
     () => {
       console.warn(
-        'Clerk warning: clerkInstrumentServer needs the zod package to register the submit_feedback tool, so it is not registered. Install zod, or pass { disableFeedback: true } to stop this warning',
+        'Clerk warning: clerkInstrumentServer needs the zod package to register the submit_feedback tool, so it is not registered. Install zod, or pass { tools: { feedback: false } } to stop this warning',
       );
       return undefined;
     },
