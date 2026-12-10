@@ -517,12 +517,10 @@ export function clerkInstrumentHandler(
       env: { secretKey: process.env.CLERK_SECRET_KEY, apiUrl: process.env.CLERK_API_URL },
     });
 
-    const response = await withHttpTraceparent(
-      authInfo ? undefined : req.headers.get('traceparent'),
-      () =>
-        typeof handler === 'function'
-          ? handler(req, { authInfo })
-          : handler.fetch(req, { ...(authInfo && { authInfo }) }),
+    const response = await withHttpTraceparent(req.headers.get('traceparent'), () =>
+      typeof handler === 'function'
+        ? handler(req, { authInfo })
+        : handler.fetch(req, { ...(authInfo && { authInfo }) }),
     );
     if (!context || !reporting) return response;
 

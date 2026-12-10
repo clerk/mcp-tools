@@ -689,7 +689,7 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
       }
 
       await withHttpTraceparent(
-        authenticated.authInfo ? undefined : req.get('traceparent'),
+        req.get('traceparent'),
         async () => {
           if (typeof handler === 'function') {
             await handler(req, res, next);

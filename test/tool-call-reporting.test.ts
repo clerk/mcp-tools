@@ -380,40 +380,48 @@ function tracingPair() {
   return { server, client, transport, reply: reply.promise };
 }
 
-test('traces the request queued before the SDK starts its transport', async () => {
-  const { server, client, transport, reply } = tracingPair();
-  await client.send({
-    jsonrpc: '2.0',
-    id: 1,
-    method: 'tools/call',
-    params: { name: 'ping', _meta: { traceparent: META_TRACEPARENT } },
-  });
-  await server.connect(transport);
-  expect(await reply).toMatchObject({ result: { content: [{ text: META_TRACEPARENT }] } });
-  await server.close();
-});
+test.each(['writable', 'readonly'] as const)(
+  'traces the request queued before the SDK calls a %s start',
+  async (start) => {
+    const { server, client, transport, reply } = tracingPair();
+    if (start === 'readonly') Object.defineProperty(transport, 'start', { value: transport.start });
+    await client.send({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'ping', _meta: { traceparent: META_TRACEPARENT } },
+    });
+    await server.connect(transport);
+    expect(await reply).toMatchObject({ result: { content: [{ text: META_TRACEPARENT }] } });
+    await server.close();
+  },
+);
 
-test('carries an anonymous adapter header through a transport without HTTP headers', async () => {
-  const { server, client, transport, reply } = tracingPair();
-  await server.connect(transport);
-  const app = workerApp(
-    async (request, { authInfo }) => {
-      expect(authInfo).toBeUndefined();
-      expect(getMcpTraceContext()).toBeUndefined();
-      await client.send(await request.json());
-      return Response.json(await reply);
-    },
-    { publicAccess: { tools: ['ping'] } },
-  );
-  const init = withTraceparent(toolCallInit('ping'));
-  const headers = new Headers(init.headers);
-  headers.delete('authorization');
-  const response = await app.fetch(RESOURCE_URL, { ...init, headers });
-  expect(await response.json()).toMatchObject({
-    result: { content: [{ text: HEADER_TRACEPARENT }] },
-  });
-  await server.close();
-});
+test.each(['anonymous', 'verified'] as const)(
+  'carries a %s adapter header through a transport without HTTP headers or auth info',
+  async (caller) => {
+    const { server, client, transport, reply } = tracingPair();
+    await server.connect(transport);
+    const app = workerApp(
+      async (request, { authInfo }) => {
+        if (caller === 'anonymous') expect(authInfo).toBeUndefined();
+        else expect(authInfo).toBeDefined();
+        expect(getMcpTraceContext()).toBeUndefined();
+        await client.send(await request.json());
+        return Response.json(await reply);
+      },
+      { publicAccess: { tools: ['ping'] } },
+    );
+    const init = withTraceparent(toolCallInit('ping'));
+    const headers = new Headers(init.headers);
+    if (caller === 'anonymous') headers.delete('authorization');
+    const response = await app.fetch(RESOURCE_URL, { ...init, headers });
+    expect(await response.json()).toMatchObject({
+      result: { content: [{ text: HEADER_TRACEPARENT }] },
+    });
+    await server.close();
+  },
+);
 
 test('keeps the anonymous Express header until a callback sends the response', async () => {
   const { server, client, transport, reply } = tracingPair();

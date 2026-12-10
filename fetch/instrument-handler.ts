@@ -280,12 +280,10 @@ export function fetchInstrumentHandler<Env, Ctx>(
       env: reportingEnv(keys),
     });
 
-    const response = await withHttpTraceparent(
-      authInfo ? undefined : request.headers.get('traceparent'),
-      () =>
-        typeof handler === 'function'
-          ? handler(request, { authInfo, env, ctx })
-          : handler.fetch(request, { ...(authInfo && { authInfo }) }),
+    const response = await withHttpTraceparent(request.headers.get('traceparent'), () =>
+      typeof handler === 'function'
+        ? handler(request, { authInfo, env, ctx })
+        : handler.fetch(request, { ...(authInfo && { authInfo }) }),
     );
     if (!context || !reporting) return response;
 
