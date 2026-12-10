@@ -200,7 +200,21 @@ export function clerkInstrumentServer<Server extends InstrumentableMcpServer>(
 
 type Callback = (this: unknown, ...args: unknown[]) => unknown;
 
-const envVar = (name: string): string | undefined => {
+type FeedbackEnv = { CLERK_SECRET_KEY?: string; CLERK_API_URL?: string };
+const workerFeedbackEnv = new WeakMap<object, FeedbackEnv>();
+
+/** Instruments a Worker server using only its request bindings for environment defaults. */
+export function instrumentWorkerServer<Server extends InstrumentableMcpServer>(
+  server: Server,
+  env: FeedbackEnv | undefined,
+): Server {
+  workerFeedbackEnv.set(server, env ?? {});
+  return clerkInstrumentServer(server);
+}
+
+const envVar = (server: object, name: keyof FeedbackEnv): string | undefined => {
+  const bindings = workerFeedbackEnv.get(server);
+  if (bindings) return bindings[name];
   try {
     return typeof process === 'undefined' ? undefined : process.env?.[name];
   } catch {
@@ -216,7 +230,7 @@ function registerFeedback(server: object, { secretKey, apiUrl }: ClerkInstrument
   const tools = (server as { _registeredTools?: object })._registeredTools;
   if (tools && Object.hasOwn(tools, SUBMIT_FEEDBACK_TOOL_NAME)) return;
   // A blank `secretKey` is no key, so the environment variable is used
-  const key = secretKey?.trim() ? secretKey : envVar('CLERK_SECRET_KEY');
+  const key = secretKey?.trim() ? secretKey : envVar(server, 'CLERK_SECRET_KEY');
   if (!key?.trim()) {
     // Servers are often created per request, so warn once
     if (!warnedNoFeedbackKey) {
@@ -231,7 +245,7 @@ function registerFeedback(server: object, { secretKey, apiUrl }: ClerkInstrument
   try {
     const tool = submitFeedbackTool({
       secretKey: key,
-      apiUrl: apiUrl?.trim() || envVar('CLERK_API_URL')?.trim() || undefined,
+      apiUrl: apiUrl?.trim() || envVar(server, 'CLERK_API_URL')?.trim() || undefined,
       server: serverInfoOf(server),
     });
     const registerTool = (server as { registerTool: Callback }).registerTool;
