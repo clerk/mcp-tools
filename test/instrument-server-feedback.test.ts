@@ -102,19 +102,20 @@ describe('clerkInstrumentServer registers submit_feedback', () => {
 });
 
 describe('clerkInstrumentServer leaves submit_feedback out', () => {
-  test('with disableFeedback', async () => {
-    const instrument = await freshInstrumentServer();
-    const server = instrument(new McpServer({ name: 'acme', version: '1' }), {
-      disableFeedback: true,
-    });
-    server.registerTool('ping', {}, async () => ({ content: [] }));
-    expect(await toolNames(await connectClient(server))).toEqual(['ping']);
-  });
+  test.each([{ tools: false as const }, { tools: { feedback: false } }])(
+    'with %j',
+    async (options) => {
+      const instrument = await freshInstrumentServer();
+      const server = instrument(new McpServer({ name: 'acme', version: '1' }), options);
+      server.registerTool('ping', {}, async () => ({ content: [] }));
+      expect(await toolNames(await connectClient(server))).toEqual(['ping']);
+    },
+  );
 
-  test('with disableFeedback, even if the server is instrumented again without it', async () => {
+  test('with tools: false, even if the server is instrumented again without it', async () => {
     const instrument = await freshInstrumentServer();
     const server = new McpServer({ name: 'acme', version: '1' });
-    instrument(server, { disableFeedback: true });
+    instrument(server, { tools: false });
     instrument(server);
     server.registerTool('ping', {}, async () => ({ content: [] }));
     expect(await toolNames(await connectClient(server))).toEqual(['ping']);
