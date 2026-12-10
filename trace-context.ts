@@ -6,11 +6,15 @@ import type { AsyncLocalStorage } from 'node:async_hooks';
 export type McpTraceContext = Readonly<{ traceId: string; traceparent: string }>;
 
 type TraceFields = { traceId: string; traceIdSource: 'caller' | 'generated' };
-export type SelectedTrace = { context: McpTraceContext; source: TraceFields['traceIdSource'] };
+export type SelectedTrace = {
+  context: McpTraceContext;
+  source: TraceFields['traceIdSource'];
+  fromActiveSpan: boolean;
+};
 
 type TraceLifetime = { active: boolean };
 type TraceScope =
-  | { context: McpTraceContext; lifetime: TraceLifetime }
+  | { trace: SelectedTrace; lifetime: TraceLifetime }
   | { httpTraceparent: string | undefined };
 
 let storage: AsyncLocalStorage<TraceScope | undefined> | undefined;
@@ -51,22 +55,32 @@ async function loadStorage() {
  * @returns The frozen trace context, or `undefined` outside an instrumented request or without async context support.
  */
 export function getMcpTraceContext(): McpTraceContext | undefined {
+  return currentMcpTrace()?.context;
+}
+
+function currentMcpTrace(): SelectedTrace | undefined {
   const scope = storage?.getStore();
-  return scope && 'context' in scope && scope.lifetime.active ? scope.context : undefined;
+  return scope && 'trace' in scope && scope.lifetime.active ? scope.trace : undefined;
 }
 
 /**
  * Returns HTTP propagation options for a direct Clerk call, if there's an active MCP request.
+ * Leave injection to the application's propagator when the MCP trace came from its active span.
  * Redirects could forward `traceparent` to another origin, so a traced request never follows one: `redirect: 'manual'`
  * hands back the 3xx (or an opaque redirect) for the caller to fail on like any non-2xx. `'error'` would do the same but
  * Cloudflare Workers rejects it with "Invalid redirect value, must be one of follow or manual".
- * @returns The Clerk request options, or `undefined` when there is no trace to forward.
+ * @returns The Clerk request options, or `undefined` outside an active MCP trace.
  */
 export function clerkRequestTraceOptions():
-  | { headers: { traceparent: string }; redirect: 'manual' }
+  | { headers?: { traceparent: string }; redirect: 'manual' }
   | undefined {
-  const context = getMcpTraceContext();
-  return context && { headers: { traceparent: context.traceparent }, redirect: 'manual' };
+  const trace = currentMcpTrace();
+  return (
+    trace && {
+      redirect: 'manual',
+      ...(!trace.fromActiveSpan && { headers: { traceparent: trace.context.traceparent } }),
+    }
+  );
 }
 
 /**
@@ -109,24 +123,18 @@ export function runWithMcpTrace<T>(
   lifetime: TraceLifetime | undefined,
   run: () => T,
 ): T {
-  return storage
-    ? storage.run(trace && lifetime && { context: trace.context, lifetime }, run)
-    : run();
+  return storage ? storage.run(trace && lifetime && { trace, lifetime }, run) : run();
 }
 
 const nonzeroTraceId = /^(?!0{32})[0-9a-f]{32}$/;
 const nonzeroSpanId = /^(?!0{16})[0-9a-f]{16}$/;
-
-function caller(traceId: string, traceparent: string): SelectedTrace {
-  return { context: Object.freeze({ traceId, traceparent }), source: 'caller' };
-}
 
 function version00(traceId: string, spanId: string, flags: number) {
   return `00-${traceId}-${spanId}-${(flags & 1).toString(16).padStart(2, '0')}`;
 }
 
 // W3C Trace Context §§3.2.2 and 3.2.4: v00 is fixed width; for later versions, use only the known fields.
-function fromTraceparent(value: unknown): SelectedTrace | undefined {
+function fromTraceparent(value: unknown, fromActiveSpan = false): SelectedTrace | undefined {
   if (typeof value !== 'string' || value.length < 55) return undefined;
   const parts = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/.exec(
     value.slice(0, 55),
@@ -140,10 +148,8 @@ function fromTraceparent(value: unknown): SelectedTrace | undefined {
     !nonzeroSpanId.test(parentId)
   )
     return undefined;
-  return caller(
-    traceId,
-    version === '00' ? value : version00(traceId, parentId, parseInt(flags, 16)),
-  );
+  const traceparent = version === '00' ? value : version00(traceId, parentId, parseInt(flags, 16));
+  return { context: Object.freeze({ traceId, traceparent }), source: 'caller', fromActiveSpan };
 }
 
 function activeTrace(): SelectedTrace | undefined {
@@ -157,6 +163,7 @@ function activeTrace(): SelectedTrace | undefined {
     ) {
       return fromTraceparent(
         version00(span.traceId.toLowerCase(), span.spanId.toLowerCase(), span.traceFlags),
+        true,
       );
     }
   } catch {
@@ -176,7 +183,11 @@ function randomId(length: number): string {
 function generateTrace(): SelectedTrace {
   const traceId = randomId(16);
   const traceparent = version00(traceId, randomId(8), 0);
-  return { context: Object.freeze({ traceId, traceparent }), source: 'generated' };
+  return {
+    context: Object.freeze({ traceId, traceparent }),
+    source: 'generated',
+    fromActiveSpan: false,
+  };
 }
 
 export function selectMcpTrace(metaTraceparent: unknown, httpTraceparent: unknown): SelectedTrace {

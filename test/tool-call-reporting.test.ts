@@ -2954,70 +2954,94 @@ test.each<AuthFailureAdapter>(['hono', 'express', 'next'])(
   },
 );
 
-test.each([true, false])('uses the active OpenTelemetry span only if valid (%s)', async (valid) => {
-  const spanId = '0123456789abcdef';
-  const traceId = '0123456789abcdef0123456789abcdef';
-  const spanContext = { traceId: valid ? traceId : '0'.repeat(32), spanId, traceFlags: 1 };
-  const contexts = new AsyncLocalStorage<Context>();
-  expect(
-    context.setGlobalContextManager({
-      active: () => contexts.getStore() ?? ROOT_CONTEXT,
-      with: (ctx, callback, receiver, ...args) =>
-        contexts.run(ctx, () => callback.apply(receiver, args)),
-      bind: (_ctx, target) => target,
-      enable() {
-        return this;
-      },
-      disable() {
-        return this;
-      },
-    }),
-  ).toBe(true);
-  const sink = reportSink();
-  let handlerTrace: unknown;
-  const app = honoApp(
-    sdkV2Handler(true, (server) => {
-      server.registerTool('ping', {}, async () => {
-        await Promise.resolve();
-        handlerTrace = getMcpTraceContext();
-        return { content: [{ type: 'text', text: 'pong' }] };
+test.each(['valid', 'invalid', 'absent'] as const)(
+  'leaves Clerk API trace propagation to OpenTelemetry only for a valid active span (%s span)',
+  async (span) => {
+    const valid = span === 'valid';
+    const spanId = '0123456789abcdef';
+    const traceId = '0123456789abcdef0123456789abcdef';
+    const spanContext = { traceId: valid ? traceId : '0'.repeat(32), spanId, traceFlags: 1 };
+    const contexts = new AsyncLocalStorage<Context>();
+    expect(
+      context.setGlobalContextManager({
+        active: () => contexts.getStore() ?? ROOT_CONTEXT,
+        with: (ctx, callback, receiver, ...args) =>
+          contexts.run(ctx, () => callback.apply(receiver, args)),
+        bind: (_ctx, target) => target,
+        enable() {
+          return this;
+        },
+        disable() {
+          return this;
+        },
+      }),
+    ).toBe(true);
+    const sink = reportSink();
+    const backendFetch = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+    const client = createBackendApiClient('test', { secretKey: SECRET_KEY, fetch: backendFetch });
+    const frontendFetch = vi.mocked(fetchFrontendApi);
+    frontendFetch.mockClear();
+    frontendFetch.mockResolvedValueOnce(Response.json({ issuer: 'https://clerk.example.com' }));
+    let handlerTrace: unknown;
+    const app = honoApp(
+      sdkV2Handler(true, (server) => {
+        server.registerTool('ping', {}, async () => {
+          await Promise.resolve();
+          handlerTrace = getMcpTraceContext();
+          await client.post('/v1/feedback', {});
+          await fetchAuthorizationServerMetadata({ publishableKey: PUBLISHABLE_KEY });
+          return { content: [{ type: 'text', text: 'pong' }] };
+        });
+      }),
+      { reporting: { fetch: sink.fetch, secretKey: SECRET_KEY } },
+    );
+    const message = {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'ping', _meta: { traceparent: META_TRACEPARENT } },
+    };
+    try {
+      const active =
+        span === 'absent' ? ROOT_CONTEXT : trace.setSpanContext(ROOT_CONTEXT, spanContext);
+      await context.with(active, async () => {
+        const accepted = await app.fetch(
+          RESOURCE_URL,
+          authFailureInit('Bearer token', message, HEADER_TRACEPARENT),
+        );
+        expect(await accepted.text()).toContain('pong');
+        const refused = await app.fetch(
+          RESOURCE_URL,
+          authFailureInit(undefined, message, HEADER_TRACEPARENT),
+        );
+        expect(refused.status).toBe(401);
+        await app.settled();
       });
-    }),
-    { reporting: { fetch: sink.fetch, secretKey: SECRET_KEY } },
-  );
-  const message = {
-    jsonrpc: '2.0',
-    id: 1,
-    method: 'tools/call',
-    params: { name: 'ping', _meta: { traceparent: META_TRACEPARENT } },
-  };
-  try {
-    await context.with(trace.setSpanContext(ROOT_CONTEXT, spanContext), async () => {
-      const accepted = await app.fetch(
-        RESOURCE_URL,
-        authFailureInit('Bearer token', message, HEADER_TRACEPARENT),
-      );
-      expect(await accepted.text()).toContain('pong');
-      const refused = await app.fetch(
-        RESOURCE_URL,
-        authFailureInit(undefined, message, HEADER_TRACEPARENT),
-      );
-      expect(refused.status).toBe(401);
-      await app.settled();
+    } finally {
+      context.disable();
+    }
+    expect(handlerTrace).toEqual({
+      traceId: valid ? traceId : META_TRACE_ID,
+      traceparent: valid ? `00-${traceId}-${spanId}-01` : META_TRACEPARENT,
     });
-  } finally {
-    context.disable();
-  }
-  expect(handlerTrace).toEqual({
-    traceId: valid ? traceId : META_TRACE_ID,
-    traceparent: valid ? `00-${traceId}-${spanId}-01` : META_TRACEPARENT,
-  });
-  const fields = valid ? { traceId, traceIdSource: 'caller' } : META_TRACE;
-  expect(sink.events()).toEqual([
-    expect.objectContaining({ type: 'tool_call', ...fields }),
-    expect.objectContaining({ type: 'auth_failure', ...fields }),
-  ]);
-});
+    for (const [api, calls] of [
+      ['Backend API', backendFetch.mock.calls],
+      ['Frontend API', frontendFetch.mock.calls],
+    ] as const) {
+      expect(calls).toHaveLength(1);
+      const init = calls[0]?.[1];
+      expect
+        .soft(new Headers(init?.headers).get('traceparent'), api)
+        .toBe(valid ? null : META_TRACEPARENT);
+      expect(init?.redirect).toBe('manual');
+    }
+    const fields = valid ? { traceId, traceIdSource: 'caller' } : META_TRACE;
+    expect(sink.events()).toEqual([
+      expect.objectContaining({ type: 'tool_call', ...fields }),
+      expect.objectContaining({ type: 'auth_failure', ...fields }),
+    ]);
+  },
+);
 
 function authFailureInit(
   authorization: string | undefined,
