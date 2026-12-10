@@ -5,10 +5,10 @@ Utilities for serving an authenticated MCP endpoint from a plain `fetch` Worker,
 ## Installation
 
 ```bash
-npm install @clerk/mcp-tools @clerk/backend @modelcontextprotocol/server
+npm install @clerk/mcp-tools @clerk/backend @modelcontextprotocol/server zod
 ```
 
-These are optional peer dependencies, so the package manager doesn't install them for you or warn when one is missing. The package is ESM-only: it has no CommonJS build, so import it from an ES module.
+These are optional peer dependencies, so the package manager doesn't install them for you or warn when one is missing. The `/fetch` entrypoint imports `zod/v4` even when you only use authentication. The package is ESM-only: it has no CommonJS build, so import it from an ES module.
 
 `createClerkMcpWorker` serves MCP with `createMcpHandler` from `@modelcontextprotocol/server` (MCP SDK 2.x), which it loads on the first request. `clerkInstrumentHandler` imports no MCP SDK: it serves the handler `createMcpHandler` returns, or any `fetch`-style MCP handler. Install the SDK your handler is built with. The subpath's type declarations import no MCP SDK types, so a Worker without the SDK type-checks with `skipLibCheck` off.
 
@@ -80,7 +80,7 @@ interface Env extends ClerkEnv {
 function createServer() {
   const server = new McpServer({ name: 'my-server', version: '1.0.0' });
   // Before registering tools, so each tool's handler time is reported
-  clerkInstrumentServer(server);
+  clerkInstrumentServer(server, { tools: false }); // Reporting only; no automatic feedback tool
   server.registerTool(
     'whoami',
     { description: 'Returns the ID of the Clerk user that authorized this request' },
@@ -215,7 +215,7 @@ A request to the metadata URL of a listed `resourceUrl`, built as [RFC 9728 sect
 
 With `reporting`, Clerk records authenticated tool calls and `initialize` (or `server/discover`), list, resource read and prompt get requests for your instance's MCP analytics and audit log. Anonymous requests allowed through are not reported. Clerk also records each request the auth check answers with a `401` or `403` challenge or a `421` (not the metadata route's `421` for an unlisted origin). Tool arguments and results, and the client's IP address, `User-Agent`, and MCP session ID, are never sent. It is off by default. For an auth failure, a body whose `Content-Length` is 64 KiB or less is read before the answer, which waits at most half a second for it, since Workers can't read a request's body once its response is sent, so the report keeps the JSON-RPC method and tool name. The reports have the fields, and `reporting` takes the options, described in [the Hono reference](../hono/README.md#reporting-mcp-activity): `identity`, `tools`, `serverName`, `secretKey`, `apiUrl`, and `fetch`. In a Worker:
 
-- `createClerkMcpWorker({ ..., reporting: true })` passes each server its factory returns to `clerkInstrumentServer` and times the handlers the factory registered, so it reports each handler's time and tells a throw from a returned error with no other change.
+- `createClerkMcpWorker({ ..., reporting: true })` passes each server its factory returns to `clerkInstrumentServer` and times the handlers the factory registered, so it reports each handler's time and tells a throw from a returned error. It also registers `submit_feedback` unless the app already provides it or disables automatic tools. Feedback uses the Worker’s `CLERK_SECRET_KEY` and optional `CLERK_API_URL` bindings, never process environment defaults or `reporting` credentials.
 - `clerkInstrumentHandler(handler, { ..., reporting: true })` needs `clerkInstrumentServer(server)` where each MCP server is created, as in [Adding MCP to an existing Worker](#adding-mcp-to-an-existing-worker). A POST whose server was never passed to it logs a one-time `Clerk warning:`.
 - The reports are sent with `reporting.secretKey`, or else `CLERK_SECRET_KEY` from the Worker `env`, to `reporting.apiUrl`, or else `CLERK_API_URL` from the Worker `env`, then `https://api.clerk.com`. `process.env` is never read. Without a secret key, a one-time `Clerk warning:` says so and nothing is reported.
 - A request's reports are sent with `ctx.waitUntil` once its response is over, so the Worker keeps running until they are sent, and sending them never delays or fails an MCP request.
