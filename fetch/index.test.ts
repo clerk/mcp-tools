@@ -782,8 +782,9 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
 
       const res = await worker.fetch(modernRequest(accessToken(), 'tools/list'), workerEnv, ctx);
 
-      const { result } = await rpcMessage(res);
-      expect(result.tools.map((tool: { name: string }) => tool.name)).toEqual(tools);
+      const message = await rpcMessage(res);
+      expect(message.error).toBeUndefined();
+      expect(message.result.tools.map((tool: { name: string }) => tool.name)).toEqual(tools);
       vi.unstubAllEnvs();
     },
   );
