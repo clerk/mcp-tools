@@ -21,11 +21,14 @@ export default defineConfig({
   // Keep real names on exports between chunks, so editors and declarations show `McpAuthError`, not `i`
   outputOptions: { minifyInternalExports: false },
   deps: {
+    // Inline core's tiny suppression helper and its createContextKey dependency; only the app's
+    // dynamically loaded API is used for active context. Don't make telemetry a runtime requirement.
+    alwaysBundle: (id, importer) =>
+      id === '@opentelemetry/api' && importer?.includes('@opentelemetry/core/'),
     neverBundle: [
       'redis',
       'pg',
       'better-sqlite3',
-      '@opentelemetry/api',
       'next',
       '@clerk/express',
       '@clerk/nextjs',

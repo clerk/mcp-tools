@@ -1,4 +1,4 @@
-import { clerkRequestTraceOptions } from './trace-context';
+import { withClerkRequestTrace } from './trace-context';
 
 // Internal Clerk Backend API client shared by the tools. Not part of the package exports.
 const DEFAULT_API_URL = 'https://api.clerk.com';
@@ -109,19 +109,21 @@ export function createBackendApiClient(
     throw new Error(`Clerk error: ${label} fetch must be a function`);
   }
   return {
-    post: (path, body, options) => {
-      const trace = options?.propagateTrace === false ? undefined : clerkRequestTraceOptions();
-      return fetchBackendApi(fetchImpl ?? fetch, origin, new URL(path, origin), {
-        ...trace,
-        method: 'POST',
-        headers: {
-          ...trace?.headers,
-          authorization: `Bearer ${secretKey}`,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-    },
+    post: (path, body, options) =>
+      withClerkRequestTrace(
+        (trace) =>
+          fetchBackendApi(fetchImpl ?? fetch, origin, new URL(path, origin), {
+            ...trace,
+            method: 'POST',
+            headers: {
+              ...trace?.headers,
+              authorization: `Bearer ${secretKey}`,
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          }),
+        options?.propagateTrace,
+      ),
   };
 }
