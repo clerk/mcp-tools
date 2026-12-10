@@ -39,7 +39,7 @@ import {
   untilSmallBodyRead,
   withoutReporting,
 } from '../tool-call-reporting';
-import { withHttpTraceparent } from '../trace-context';
+import { withResponseTraceparent } from '../response-traceparent';
 import { type McpAuthError, type McpAuthFailure, metadataCorsHeaders } from '../server';
 import { warnStreamableHttpHandlerDeprecated } from '../streamable-http-deprecation';
 
@@ -587,7 +587,7 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
       env: { secretKey: keys.CLERK_SECRET_KEY, apiUrl: keys.CLERK_API_URL },
     });
 
-    const response = await withHttpTraceparent(request.headers.get('traceparent'), () =>
+    const response = await withResponseTraceparent(request.headers.get('traceparent'), () =>
       typeof handler === 'function'
         ? handler(request, { authInfo })
         : handler.fetch(request, { ...(authInfo && { authInfo }) }),

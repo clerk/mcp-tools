@@ -95,26 +95,25 @@ export function clerkRequestTraceOptions():
 /**
  * Carries the adapter's HTTP header to dispatch without exposing an MCP context before a message exists.
  * @param header - HTTP traceparent from the adapter
- * @param run - The adapter's handler
- * @param onEnd - Registers cleanup for a handler whose response can outlive its return, as in Express
+ * @param run - The adapter's handler, which calls the supplied cleanup when its response ends
  * @returns The handler's result
  */
 export async function withHttpTraceparent<T>(
   header: string | null | undefined,
-  run: () => T,
-  onEnd?: (end: () => void) => void,
+  run: (end?: () => void) => T,
 ): Promise<Awaited<T>> {
   if (!header && !storage?.getStore()) return await run();
   await prepareMcpTraceContext();
+  if (!storage) return await run();
   const scope = { httpTraceparent: header ?? undefined };
   const end = () => {
     scope.httpTraceparent = undefined;
   };
-  onEnd?.(end);
   try {
-    return await (storage ? storage.run(scope, run) : run());
-  } finally {
-    if (!onEnd) end();
+    return await storage.run(scope, run, header ? end : undefined);
+  } catch (error) {
+    end();
+    throw error;
   }
 }
 
