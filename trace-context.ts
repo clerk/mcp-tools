@@ -18,7 +18,7 @@ type TraceScope =
   | { httpTraceparent: string | undefined };
 
 let storage: AsyncLocalStorage<TraceScope | undefined> | undefined;
-let storageReady: Promise<unknown> | undefined;
+let preparation: Promise<void> | true | undefined;
 let telemetry: typeof import('@opentelemetry/api') | undefined;
 let telemetryReady: Promise<unknown> | undefined;
 
@@ -34,8 +34,17 @@ async function readOpenTelemetry() {
   }
 }
 
-export async function prepareMcpTraceContext() {
-  await Promise.all([loadOpenTelemetry(), (storageReady ??= loadStorage())]);
+/**
+ * Starts trace setup once. Returns its pending promise, or nothing if dispatch can proceed synchronously.
+ */
+export function prepareMcpTraceContext(): Promise<void> | undefined {
+  if (preparation === true) return undefined;
+  if (preparation) return preparation;
+  const pending = Promise.all([loadOpenTelemetry(), loadStorage()]).then(() => {
+    preparation = true;
+  });
+  preparation = pending;
+  return pending;
 }
 
 async function loadStorage() {
