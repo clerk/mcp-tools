@@ -52,6 +52,44 @@ export function safeErrorName(error: unknown): string {
     : 'unknown error';
 }
 
+const MAX_REDIRECTS = 20; // Fetch's redirect limit.
+
+async function fetchBackendApi(
+  fetchImpl: typeof fetch,
+  origin: URL,
+  url: URL,
+  init: RequestInit,
+): Promise<Response> {
+  for (let hops = 0; ; hops++) {
+    const response = await fetchImpl(url, init);
+    if (init.redirect !== 'manual' || ![301, 302, 303, 307, 308].includes(response.status)) {
+      return response;
+    }
+    const location = response.headers.get('location');
+    if (location === null) return response;
+
+    let next: URL;
+    try {
+      next = new URL(location, url);
+    } catch {
+      // An unusable Location is a terminal non-2xx, just like a blocked cross-origin redirect.
+      return response;
+    }
+    if (next.protocol !== origin.protocol || next.origin !== origin.origin) return response;
+
+    // We're not returning this body. Release it before requesting the next hop.
+    void response.body?.cancel().catch(() => {});
+    if (hops >= MAX_REDIRECTS) throw new TypeError('Too many Backend API redirects');
+
+    if (init.method === 'POST' && [301, 302, 303].includes(response.status)) {
+      const headers = new Headers(init.headers);
+      headers.delete('content-type');
+      init = { ...init, method: 'GET', body: undefined, headers };
+    }
+    url = next;
+  }
+}
+
 /**
  * Builds a client for `options`. Throws a `Clerk error:` message, prefixed with `label`, when the secret key is
  * blank, or when the API URL is neither HTTPS nor loopback HTTP, so the secret key is never sent anywhere else.
@@ -73,7 +111,7 @@ export function createBackendApiClient(
   return {
     post: (path, body, options) => {
       const trace = options?.propagateTrace === false ? undefined : clerkRequestTraceOptions();
-      return (fetchImpl ?? fetch)(new URL(path, origin), {
+      return fetchBackendApi(fetchImpl ?? fetch, origin, new URL(path, origin), {
         ...trace,
         method: 'POST',
         headers: {
