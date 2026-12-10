@@ -1,5 +1,5 @@
 import type { AuthInfo } from './mcp-types';
-import { hasClerkVerification, markClerkVerified } from './clerk-auth-info';
+import { markClerkVerified } from './clerk-auth-info';
 import { fetchFrontendApi } from './frontend-api';
 import { deriveFapiUrl } from './publishable-key';
 import { assertPropertiesOmitResource } from './resource-metadata-properties';
@@ -375,17 +375,7 @@ export type ClerkAuthInfo = AuthInfo & {
   extra: { userId: string; verifiedBy: 'clerk'; auth?: ClerkOAuthAuth | undefined };
 };
 
-/**
- * Whether `authInfo` came from `toClerkAuthInfo` or the bearer authenticator's metadata copy of it, so its `clientId`
- * and `extra.userId` are Clerk ids. Private object provenance is required: a hand-built or externally copied object
- * with `extra.verifiedBy: 'clerk'` is not trusted. This does not verify a token; `toClerkAuthInfo` takes an already
- * verified and audience-checked Clerk auth object.
- */
-export function isClerkAuthInfo(authInfo: AuthInfo | undefined): authInfo is ClerkAuthInfo {
-  if (!authInfo || !hasClerkVerification(authInfo)) return false;
-  const userId = authInfo.extra?.userId;
-  return authInfo.extra?.verifiedBy === 'clerk' && typeof userId === 'string' && userId !== '';
-}
+export { isClerkAuthInfo } from './clerk-auth-info';
 
 export { requireAdditionalScopes } from './scope-challenge';
 

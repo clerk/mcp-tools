@@ -16,9 +16,8 @@ import {
   toolError,
   toolResult,
 } from './mcp-tool';
-import { isClerkAuthInfo } from './server';
+import { isClerkAuthInfo } from './clerk-auth-info';
 
-// Defined in mcp-tool.ts so `clerkInstrumentServer` can name the tool without loading this module and its `zod` import.
 export { SUBMIT_FEEDBACK_TOOL_NAME };
 
 /**
