@@ -925,7 +925,7 @@ export function createReporter(
 
   // The next batch: at most MAX_BATCH_SIZE events whose body stays within MAX_BATCH_BYTES, from the queue first and
   // then the auth failures. Each event fits a batch on its own, so a batch is never empty.
-  function takeBatch(): McpEvent[] {
+  function takeBatch(includeAuthFailures: boolean): McpEvent[] {
     let bytes = ENVELOPE_BYTES;
     const take = (source: QueuedEvent[], room: number) => {
       let count = 0;
@@ -940,27 +940,32 @@ export function createReporter(
     };
     const fromQueue = take(queue, MAX_BATCH_SIZE);
     queueBytes -= bytes - ENVELOPE_BYTES;
-    const fromAuthFailures = take(authFailures, MAX_BATCH_SIZE - fromQueue.length);
+    const fromAuthFailures = includeAuthFailures
+      ? take(authFailures, MAX_BATCH_SIZE - fromQueue.length)
+      : [];
     return [...fromQueue, ...fromAuthFailures].map(({ event }) => event);
   }
 
   // Each call takes its own batches and awaits only its own requests: on Cloudflare Workers, a request must not wait
   // on I/O that another request started. While MAX_IN_FLIGHT batches are being sent, events wait in the queue, which
   // drops its oldest once full, so a Backend API that stops answering cannot grow memory without bound.
-  async function flush() {
+  async function flush(ownsAuthDrain = false) {
     if (timer !== undefined) {
       clearTimeout(timer);
       timer = undefined;
     }
-    while (pending() > 0 && inFlight < MAX_IN_FLIGHT) {
+    // A registered drain must send its own auth batches so its keep-alive promise covers the POSTs.
+    const canSendAuthFailures = () => ownsAuthDrain || !draining;
+    const hasEvents = () => queue.length > 0 || (canSendAuthFailures() && authFailures.length > 0);
+    while (hasEvents() && inFlight < MAX_IN_FLIGHT) {
       inFlight++;
       try {
-        await send(takeBatch());
+        await send(takeBatch(canSendAuthFailures()));
       } finally {
         inFlight--;
       }
     }
-    if (pending() > 0) schedule();
+    if (hasEvents()) schedule();
   }
 
   function enqueueAuthFailure(event: QueuedEvent) {
@@ -1026,9 +1031,10 @@ export function createReporter(
       draining = (async () => {
         try {
           await new Promise((resolve) => setTimeout(resolve, gatherMs));
-          while (authFailures.length > 0 && inFlight < MAX_IN_FLIGHT) await flush();
+          while (authFailures.length > 0 && inFlight < MAX_IN_FLIGHT) await flush(true);
         } finally {
           draining = undefined;
+          if (authFailures.length > 0) schedule();
         }
       })();
       return draining;
