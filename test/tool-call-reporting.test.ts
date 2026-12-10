@@ -13,7 +13,7 @@ import { W3CTraceContextPropagator } from '@opentelemetry/core';
 import express from 'express';
 import { Hono } from 'hono';
 import { createMcpHandler as createVercelMcpHandler } from 'mcp-handler';
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { createBackendApiClient } from '../backend-api';
 import * as expressAdapter from '../express';
@@ -569,6 +569,10 @@ const expectedCalls = (overrides: Record<string, unknown> = {}) => [
   },
 ];
 
+beforeEach(() => {
+  vi.stubEnv('CLERK_SECRET_KEY', '');
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -1028,7 +1032,7 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/express', () => {
       expressAdapter.mcpAuth({ resourceUrl: RESOURCE_URL, clerkClient }),
       expressAdapter.streamableHttpHandler(() => {
         const server = new McpServer({ name: 'acme-mcp', version: '1.0.0' });
-        clerkInstrumentServer(server);
+        clerkInstrumentServer(server, { tools: false });
         registerTools(server);
         return server;
       }, StreamableHTTPServerTransport),
