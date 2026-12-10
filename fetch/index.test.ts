@@ -10,6 +10,7 @@ import { clerkInstrumentHandler as honoClerkInstrumentHandler } from '../hono/in
 import { FAKE_PK, clerkAccessToken, clerkJwtKey } from '../test/mcp-harness';
 import {
   type McpAuthFailure,
+  clerkInstrumentServer,
   createClerkMcpWorker,
   isClerkAuthInfo,
   clerkInstrumentHandler,
@@ -784,6 +785,30 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
       const { result } = await rpcMessage(res);
       expect(result.tools.map((tool: { name: string }) => tool.name)).toEqual(tools);
       vi.unstubAllEnvs();
+    },
+  );
+
+  test.each([false as const, { feedback: false }])(
+    'keeps reporting on without registering feedback with tools: %j',
+    async (tools) => {
+      const report = vi.fn<typeof fetch>(async () => new Response(null));
+      const worker = createClerkMcpWorker({
+        resourceUrl,
+        server: (context: Parameters<typeof greetingServer>[0]) =>
+          clerkInstrumentServer(greetingServer(context)),
+        reporting: { fetch: report },
+        tools,
+      });
+      const pending: Promise<unknown>[] = [];
+      const res = await worker.fetch(modernRequest(accessToken(), 'tools/list'), workerEnv, {
+        waitUntil: (task: Promise<unknown>) => pending.push(task),
+        passThroughOnException() {},
+      });
+      expect(
+        (await rpcMessage(res)).result.tools.map((tool: { name: string }) => tool.name),
+      ).toEqual(['whoami']);
+      await Promise.all(pending);
+      expect(report).toHaveBeenCalled();
     },
   );
 
