@@ -10,6 +10,7 @@ import {
 import {
   type SelectedTrace,
   prepareMcpTraceContext,
+  currentHttpTraceparent,
   runWithMcpTrace,
   selectMcpTrace,
 } from './trace-context';
@@ -39,6 +40,7 @@ type TransportExtra = {
 type ObservableTransport = {
   onmessage?: (this: unknown, message: unknown, extra?: TransportExtra) => unknown;
   onclose?: (this: unknown, ...rest: unknown[]) => unknown;
+  start?: (this: unknown, ...rest: unknown[]) => unknown;
   send: (this: unknown, message: unknown, ...rest: unknown[]) => Promise<unknown>;
 };
 
@@ -95,9 +97,21 @@ export function clerkInstrumentServer<Server extends InstrumentableMcpServer>(
   (server as unknown as { connect: (...args: unknown[]) => Promise<unknown> }).connect =
     async function (this: unknown, transport: unknown, ...rest: unknown[]) {
       await prepareMcpTraceContext();
-      const result = await connect.call(this, transport, ...rest);
-      observeTransport(transport, server);
-      return result;
+      const target = transport as Partial<ObservableTransport> | null;
+      const start = target?.start;
+      if (target && typeof start === 'function') {
+        target.start = function (...args) {
+          observeTransport(target, server);
+          return start.apply(this, args);
+        };
+      }
+      try {
+        const result = await connect.call(this, transport, ...rest);
+        observeTransport(transport, server);
+        return result;
+      } finally {
+        if (target && typeof start === 'function') target.start = start;
+      }
     };
   timeHandlers(server);
   return server;
@@ -529,8 +543,8 @@ function requestKey(id: unknown): string | undefined {
   return undefined;
 }
 
-// The server sets `onmessage` and `onclose` while connecting, so they are wrapped after `connect` resolves, before the
-// transport delivers any message. Observation never throws into the transport. A tool call the client cancels with
+// The SDK sets its callbacks before calling `start`, which can already deliver queued messages.
+// Observation never throws into the transport. A tool call the client cancels with
 // `notifications/cancelled` gets no response, so it is reported then, as an error with the code `cancelled`, and a
 // request still waiting when the transport closes is let go, so a long-lived session does not hold it.
 function observeTransport(transport: unknown, server: object) {
@@ -564,7 +578,8 @@ function observeTransport(transport: unknown, server: object) {
           meta?.traceparent,
           context?.httpTraceparent ??
             extra?.request?.headers.get('traceparent') ??
-            extra?.requestInfo?.headers?.traceparent,
+            extra?.requestInfo?.headers?.traceparent ??
+            currentHttpTraceparent(),
         );
         endTrace(key);
         lifetimes.set(key, (lifetime = { active: true }));
@@ -618,12 +633,20 @@ function observeTransport(transport: unknown, server: object) {
       }
     } catch {}
     const dispatch = () => onmessage.call(this, message, extra);
-    try {
-      return runWithMcpTrace(trace, lifetime, dispatch);
-    } catch (error) {
-      if (lifetime) lifetime.active = false;
-      if (key !== undefined && lifetimes.get(key) === lifetime) lifetimes.delete(key);
+    const fail = (error: unknown): never => {
+      if (lifetime && key !== undefined && lifetimes.get(key) === lifetime) {
+        endTrace(key);
+        pending.delete(key);
+      }
       throw error;
+    };
+    try {
+      const result = runWithMcpTrace(trace, lifetime, dispatch);
+      return lifetime && typeof (result as PromiseLike<unknown> | null)?.then === 'function'
+        ? Promise.resolve(result).catch(fail)
+        : result;
+    } catch (error) {
+      return fail(error);
     }
   };
 

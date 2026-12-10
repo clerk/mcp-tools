@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -366,6 +367,111 @@ test('fails a traced Backend API call that answers with a redirect, without foll
       expect(received).toEqual([]);
     });
   });
+});
+
+function tracingPair() {
+  const server = clerkInstrumentServer(new McpServer({ name: 'trace', version: '1' }));
+  server.registerTool('ping', {}, async () => ({
+    content: [{ type: 'text', text: getMcpTraceContext()?.traceparent ?? 'missing' }],
+  }));
+  const [client, transport] = InMemoryTransport.createLinkedPair();
+  const reply = Promise.withResolvers<unknown>();
+  client.onmessage = reply.resolve;
+  return { server, client, transport, reply: reply.promise };
+}
+
+test('traces the request queued before the SDK starts its transport', async () => {
+  const { server, client, transport, reply } = tracingPair();
+  await client.send({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'ping', _meta: { traceparent: META_TRACEPARENT } },
+  });
+  await server.connect(transport);
+  expect(await reply).toMatchObject({ result: { content: [{ text: META_TRACEPARENT }] } });
+  await server.close();
+});
+
+test('carries an anonymous adapter header through a transport without HTTP headers', async () => {
+  const { server, client, transport, reply } = tracingPair();
+  await server.connect(transport);
+  const app = workerApp(
+    async (request, { authInfo }) => {
+      expect(authInfo).toBeUndefined();
+      expect(getMcpTraceContext()).toBeUndefined();
+      await client.send(await request.json());
+      return Response.json(await reply);
+    },
+    { publicAccess: { tools: ['ping'] } },
+  );
+  const init = withTraceparent(toolCallInit('ping'));
+  const headers = new Headers(init.headers);
+  headers.delete('authorization');
+  const response = await app.fetch(RESOURCE_URL, { ...init, headers });
+  expect(await response.json()).toMatchObject({
+    result: { content: [{ text: HEADER_TRACEPARENT }] },
+  });
+  await server.close();
+});
+
+test('keeps the anonymous Express header until a callback sends the response', async () => {
+  const { server, client, transport, reply } = tracingPair();
+  await server.connect(transport);
+  const app = express();
+  app.use(express.json());
+  app.all(
+    '/mcp',
+    expressAdapter.clerkInstrumentHandler(
+      (req, res, next) => {
+        setImmediate(() => {
+          void client
+            .send(req.body)
+            .then(() => reply)
+            .then((message) => res.json(message))
+            .catch(next);
+        });
+      },
+      { resourceUrl: RESOURCE_URL, clerkClient, publicAccess: { tools: ['ping'] } },
+    ),
+  );
+  await withListening(app, async (baseUrl) => {
+    const init = withTraceparent(toolCallInit('ping'));
+    const headers = new Headers(init.headers);
+    headers.delete('authorization');
+    const response = await fetch(`${baseUrl}/mcp`, { ...init, headers });
+    expect(await response.json()).toMatchObject({
+      result: { content: [{ text: HEADER_TRACEPARENT }] },
+    });
+  });
+  await server.close();
+});
+
+test('ends a rejected dispatch trace before detached work resumes', async () => {
+  const resume = Promise.withResolvers<void>();
+  const failure = new Error('dispatch rejected');
+  let detached: Promise<ReturnType<typeof getMcpTraceContext>> | undefined;
+  const transport = {
+    onmessage: async (_message: unknown) => {
+      await Promise.resolve();
+      expect(getMcpTraceContext()?.traceparent).toBe(META_TRACEPARENT);
+      detached = resume.promise.then(getMcpTraceContext);
+      throw failure;
+    },
+    send: async () => {},
+  };
+  const server = clerkInstrumentServer({ connect: async (_target: typeof transport) => {} });
+  await server.connect(transport);
+  await expect(
+    transport.onmessage({
+      id: 1,
+      method: 'ping',
+      params: { _meta: { traceparent: META_TRACEPARENT } },
+    }),
+  ).rejects.toBe(failure);
+  resume.resolve();
+  expect(detached).toBeDefined();
+  expect(await detached).toBeUndefined();
 });
 
 test('does not expose or forward a finished request trace from detached async work', async () => {

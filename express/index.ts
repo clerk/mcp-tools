@@ -30,6 +30,7 @@ import {
   resolveReporting,
   withoutReporting,
 } from '../tool-call-reporting';
+import { withHttpTraceparent } from '../trace-context';
 import {
   type AICatalogHandlerOptions,
   type DiscoveryAnswer,
@@ -687,15 +688,21 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
         );
       }
 
-      if (typeof handler === 'function') {
-        await handler(req, res, next);
-        return;
-      }
-      nodeHandler ??= toNodeHandler(handler);
-      // `express.json()` has already read the stream, so the body comes from what it parsed
-      await (
-        await nodeHandler
-      )(req, res, req.body);
+      await withHttpTraceparent(
+        authenticated.authInfo ? undefined : req.get('traceparent'),
+        async () => {
+          if (typeof handler === 'function') {
+            await handler(req, res, next);
+            return;
+          }
+          nodeHandler ??= toNodeHandler(handler);
+          // `express.json()` has already read the stream, so the body comes from what it parsed
+          await (
+            await nodeHandler
+          )(req, res, req.body);
+        },
+        (end) => res.once('close', end),
+      );
     } catch (error) {
       next(error);
     }

@@ -9,7 +9,9 @@ type TraceFields = { traceId: string; traceIdSource: 'caller' | 'generated' };
 export type SelectedTrace = { context: McpTraceContext; source: TraceFields['traceIdSource'] };
 
 type TraceLifetime = { active: boolean };
-type TraceScope = { context: McpTraceContext; lifetime: TraceLifetime };
+type TraceScope =
+  | { context: McpTraceContext; lifetime: TraceLifetime }
+  | { httpTraceparent: string | undefined };
 
 let storage: AsyncLocalStorage<TraceScope | undefined> | undefined;
 let storageReady: Promise<unknown> | undefined;
@@ -44,7 +46,7 @@ async function loadStorage() {
  */
 export function getMcpTraceContext(): McpTraceContext | undefined {
   const scope = storage?.getStore();
-  return scope?.lifetime.active ? scope.context : undefined;
+  return scope && 'context' in scope && scope.lifetime.active ? scope.context : undefined;
 }
 
 /**
@@ -59,6 +61,41 @@ export function clerkRequestTraceOptions():
   | undefined {
   const context = getMcpTraceContext();
   return context && { headers: { traceparent: context.traceparent }, redirect: 'manual' };
+}
+
+/**
+ * Carries the adapter's anonymous HTTP header to dispatch without exposing an MCP context before a message exists.
+ * @param header - HTTP traceparent from the adapter
+ * @param run - The adapter's handler
+ * @param onEnd - Registers cleanup for a handler whose response can outlive its return, as in Express
+ * @returns The handler's result
+ */
+export async function withHttpTraceparent<T>(
+  header: string | null | undefined,
+  run: () => T,
+  onEnd?: (end: () => void) => void,
+): Promise<Awaited<T>> {
+  if (!header && !storage?.getStore()) return await run();
+  await prepareMcpTraceContext();
+  const scope = { httpTraceparent: header ?? undefined };
+  const end = () => {
+    scope.httpTraceparent = undefined;
+  };
+  onEnd?.(end);
+  try {
+    return await (storage ? storage.run(scope, run) : run());
+  } finally {
+    if (!onEnd) end();
+  }
+}
+
+/**
+ * Reads the adapter header only during its dispatch, when the transport didn't supply one.
+ * @returns The anonymous request's header, or `undefined` outside the adapter
+ */
+export function currentHttpTraceparent(): string | undefined {
+  const scope = storage?.getStore();
+  return scope && 'httpTraceparent' in scope ? scope.httpTraceparent : undefined;
 }
 
 export function runWithMcpTrace<T>(

@@ -25,6 +25,7 @@ import {
   resolveReporting,
   untilSmallBodyRead,
 } from '../tool-call-reporting';
+import { withHttpTraceparent } from '../trace-context';
 
 // This module must stay free of any MCP SDK import (`sdk-free-entries.test.ts` checks it), so a Worker that serves MCP
 // with its own handler, or none, installs no SDK to use `clerkInstrumentHandler`.
@@ -279,10 +280,13 @@ export function fetchInstrumentHandler<Env, Ctx>(
       env: reportingEnv(keys),
     });
 
-    const response =
-      typeof handler === 'function'
-        ? await handler(request, { authInfo, env, ctx })
-        : await handler.fetch(request, { ...(authInfo && { authInfo }) });
+    const response = await withHttpTraceparent(
+      authInfo ? undefined : request.headers.get('traceparent'),
+      () =>
+        typeof handler === 'function'
+          ? handler(request, { authInfo, env, ctx })
+          : handler.fetch(request, { ...(authInfo && { authInfo }) }),
+    );
     if (!context || !reporting) return response;
 
     return flushAfterResponse(
