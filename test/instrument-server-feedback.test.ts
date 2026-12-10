@@ -75,6 +75,20 @@ describe('clerkInstrumentServer registers submit_feedback', () => {
     expect(body.source).toEqual({ type: 'mcp', name: 'acme', version: '1.2.3' });
   });
 
+  test('once per server, even when it connects again', async () => {
+    const instrument = await freshInstrumentServer();
+    const server = instrument(new McpServer({ name: 'acme', version: '1' }));
+    const register = vi.spyOn(server, 'registerTool');
+    const first = await connectClient(server);
+    await server.close();
+    const second = await connectClient(server);
+    expect(
+      (register.mock.calls as unknown[][]).filter(([name]) => name === 'submit_feedback'),
+    ).toHaveLength(1);
+    expect(await toolNames(second)).toEqual(['submit_feedback']);
+    await first.close();
+  });
+
   test('when an un-awaited connect is followed at once by a request', async () => {
     const instrument = await freshInstrumentServer();
     const server = instrument(new McpServer({ name: 'acme', version: '1' }));
@@ -93,6 +107,15 @@ describe('clerkInstrumentServer leaves submit_feedback out', () => {
     const server = instrument(new McpServer({ name: 'acme', version: '1' }), {
       disableFeedback: true,
     });
+    server.registerTool('ping', {}, async () => ({ content: [] }));
+    expect(await toolNames(await connectClient(server))).toEqual(['ping']);
+  });
+
+  test('with disableFeedback, even if the server is instrumented again without it', async () => {
+    const instrument = await freshInstrumentServer();
+    const server = new McpServer({ name: 'acme', version: '1' });
+    instrument(server, { disableFeedback: true });
+    instrument(server);
     server.registerTool('ping', {}, async () => ({ content: [] }));
     expect(await toolNames(await connectClient(server))).toEqual(['ping']);
   });

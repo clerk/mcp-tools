@@ -811,6 +811,8 @@ function observeTransport(transport: unknown, server: object) {
     }
   };
 
+  // On the first connect of a process the SDK announces `submit_feedback` with `notifications/tools/list_changed` before
+  // it answers `initialize`: the lifecycle rules only restrict requests there.
   // The SDK must install its callbacks synchronously. Only the first dispatches wait for trace setup, and for the
   // `submit_feedback` registration when it had to load its module, so no request is answered without the tool.
   target.onmessage = function (message, extra) {
