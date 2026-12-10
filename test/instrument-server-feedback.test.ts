@@ -151,17 +151,35 @@ describe('clerkInstrumentServer leaves submit_feedback out', () => {
     expect(await toolNames(await connectClient(server))).toEqual(['ping']);
   });
 
-  test('without CLERK_SECRET_KEY, and does not throw', async () => {
+  test('without CLERK_SECRET_KEY, with one warning across servers and no throw', async () => {
     vi.stubEnv('CLERK_SECRET_KEY', '');
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const instrument = await freshInstrumentServer();
-    const server = instrument(new McpServer({ name: 'acme', version: '1' }));
-    server.registerTool('ping', {}, async () => ({ content: [] }));
-    expect(await toolNames(await connectClient(server))).toEqual(['ping']);
-    expect(warn).not.toHaveBeenCalled();
+    for (const name of ['one', 'two', 'three']) {
+      const server = instrument(new McpServer({ name, version: '1' }));
+      server.registerTool('ping', {}, async () => ({ content: [] }));
+      expect(await toolNames(await connectClient(server))).toEqual(['ping']);
+    }
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]![0]).toMatch(
+      /^Clerk warning: clerkInstrumentServer did not register the submit_feedback tool because no secret key was found\./,
+    );
   });
 
+  test.each([{ tools: false as const }, { tools: { feedback: false } }])(
+    'without a key, and without a warning, with %j',
+    async (options) => {
+      vi.stubEnv('CLERK_SECRET_KEY', '');
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const instrument = await freshInstrumentServer();
+      const server = instrument(new McpServer({ name: 'acme', version: '1' }), options);
+      await connectClient(server);
+      expect(warn).not.toHaveBeenCalled();
+    },
+  );
+
   test('on a low-level Server, silently', async () => {
+    vi.stubEnv('CLERK_SECRET_KEY', '');
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const instrument = await freshInstrumentServer();
     const server = instrument(new Server({ name: 'low', version: '1' }, { capabilities: {} }));
@@ -170,7 +188,7 @@ describe('clerkInstrumentServer leaves submit_feedback out', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  test('without a key from options or the environment, silently', async () => {
+  test('with a blank secretKey option, silently', async () => {
     vi.stubEnv('CLERK_SECRET_KEY', '');
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const instrument = await freshInstrumentServer();
