@@ -788,7 +788,7 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
   );
 
   test('warns once when reporting is on and the Worker env has no CLERK_SECRET_KEY', async () => {
-    vi.stubEnv('CLERK_SECRET_KEY', '');
+    vi.stubEnv('CLERK_SECRET_KEY', 'sk_test_unrelated_process');
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.resetModules();
     const { createClerkMcpWorker: freshWorker } = await import('./index');
@@ -807,7 +807,10 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
     const env = rest as typeof workerEnv;
 
     for (let n = 0; n < 2; n++) {
-      await worker.fetch(modernRequest(accessToken(), 'tools/list'), env, ctx);
+      const res = await worker.fetch(modernRequest(accessToken(), 'tools/list'), env, ctx);
+      expect(
+        (await rpcMessage(res)).result.tools.map((tool: { name: string }) => tool.name),
+      ).toEqual(['whoami']);
     }
 
     const warnings = warn.mock.calls.filter(([message]) =>

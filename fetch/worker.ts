@@ -5,7 +5,7 @@ import { type ClerkEnv, authorizationServerMetadataAnswer } from '../bearer-auth
 import { methodAnswer } from '../discovery-response';
 import {
   type InstrumentableMcpServer,
-  clerkInstrumentServer,
+  instrumentWorkerServer,
   timeRegisteredHandlers,
 } from '../instrument-server';
 import { metadataCorsHeaders } from '../server';
@@ -292,13 +292,7 @@ export function createClerkMcpWorker<Env = ClerkEnv, Ctx = WorkerExecutionContex
         if (!instrument) return mcpServer;
         // The factory registered its tools before this call, so the handlers it registered are timed here
         // The Worker has no `process.env`, so `submit_feedback` gets the keys of its `env`
-        const keys = env as ClerkEnv | undefined;
-        timeRegisteredHandlers(
-          clerkInstrumentServer(mcpServer, {
-            secretKey: keys?.CLERK_SECRET_KEY || undefined,
-            apiUrl: keys?.CLERK_API_URL || undefined,
-          }),
-        );
+        timeRegisteredHandlers(instrumentWorkerServer(mcpServer, env as ClerkEnv | undefined));
         return mcpServer;
       },
       (sdk) => ({ ...handlerOptions, bus: (bus ??= new sdk.InMemoryServerEventBus()) }),
