@@ -145,6 +145,66 @@ const createClerkMcpWorkerCaller = 'createClerkMcpWorker from @clerk/mcp-tools/f
 const createClerkMcpWorkerCallForm =
   'createClerkMcpWorker({ resourceUrl, server }), or as createClerkMcpWorker({ verifyToken, server }) to verify tokens with your own function';
 
+function validateHandlerOptions(options: ClerkMcpHandlerOptions | undefined) {
+  if (options === undefined) return;
+  const prefix = `Clerk error: ${createClerkMcpWorkerCaller} handlerOptions`;
+  if (typeof options !== 'object' || options === null || Array.isArray(options)) {
+    throw new Error(`${prefix} must be an object of createMcpHandler options`);
+  }
+  for (const key of Object.keys(options)) {
+    switch (key) {
+      case 'legacy':
+      case 'responseMode': {
+        const modes = key === 'legacy' ? ['stateless', 'reject'] : ['auto', 'sse', 'json'];
+        const value = options[key];
+        if (value !== undefined && !modes.includes(value)) {
+          throw new Error(`${prefix}.${key} must be one of ${modes.join(', ')}`);
+        }
+        break;
+      }
+      case 'onerror':
+        if (options.onerror !== undefined && typeof options.onerror !== 'function') {
+          throw new Error(`${prefix}.onerror must be a function`);
+        }
+        break;
+      case 'bus':
+        if (
+          options.bus !== undefined &&
+          (typeof options.bus?.publish !== 'function' ||
+            typeof options.bus?.subscribe !== 'function')
+        ) {
+          throw new Error(`${prefix}.bus must provide publish and subscribe functions`);
+        }
+        break;
+      case 'maxSubscriptions': {
+        const value = options[key];
+        if (value !== undefined && (!Number.isInteger(value) || value < 0)) {
+          throw new Error(`${prefix}.${key} must be a non-negative integer`);
+        }
+        break;
+      }
+      case 'keepAliveMs': {
+        const value = options[key];
+        if (value !== undefined && (!Number.isFinite(value) || value < 0)) {
+          throw new Error(
+            `${prefix}.${key} must be a non-negative finite interval in milliseconds`,
+          );
+        }
+        break;
+      }
+      case 'maxRequestBodySize': {
+        const value = options[key];
+        if (value !== undefined && (!Number.isFinite(value) || value <= 0)) {
+          throw new Error(`${prefix}.${key} must be a positive finite number of bytes`);
+        }
+        break;
+      }
+      default:
+        throw new Error(`${prefix} has unknown option "${key}"`);
+    }
+  }
+}
+
 /**
  * Builds a Worker that serves an authenticated MCP server with MCP SDK 2.x: `createMcpHandler` from
  * `@modelcontextprotocol/server`, behind `clerkInstrumentHandler`. It serves every MCP SDK 2.x protocol revision,
@@ -203,14 +263,7 @@ export function createClerkMcpWorker<Env = ClerkEnv, Ctx = WorkerExecutionContex
     );
   }
   const { server, handlerOptions, ...authOptions } = options;
-  if (
-    handlerOptions !== undefined &&
-    (typeof handlerOptions !== 'object' || handlerOptions === null || Array.isArray(handlerOptions))
-  ) {
-    throw new Error(
-      `Clerk error: ${createClerkMcpWorkerCaller} handlerOptions must be an object of createMcpHandler options`,
-    );
-  }
+  validateHandlerOptions(handlerOptions);
   // `fetchInstrumentHandler` below rejects a `reporting` that is not valid before any server is created
   const instrument = isReportingOn(authOptions.reporting);
 

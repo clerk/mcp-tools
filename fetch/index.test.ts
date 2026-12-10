@@ -1088,6 +1088,43 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
     );
   });
 
+  test.each([
+    ['responseModes', undefined, ' has unknown option "responseModes"'],
+    ['legacy', true, '.legacy'],
+    ['responseMode', 'xml', '.responseMode'],
+    ['onerror', null, '.onerror'],
+    ['bus', null, '.bus'],
+    ['bus', { publish() {} }, '.bus'],
+    ['bus', { subscribe() {} }, '.bus'],
+    ['maxSubscriptions', -1, '.maxSubscriptions'],
+    ['maxSubscriptions', 1.5, '.maxSubscriptions'],
+    ['keepAliveMs', -1, '.keepAliveMs'],
+    ['keepAliveMs', Infinity, '.keepAliveMs'],
+    ['maxRequestBodySize', 0, '.maxRequestBodySize'],
+    ['maxRequestBodySize', NaN, '.maxRequestBodySize'],
+    ['maxRequestBodySize', '64', '.maxRequestBodySize'],
+  ] as const)('rejects invalid handlerOptions at setup: %s = %j', (key, value, message) => {
+    expect(() =>
+      createClerkMcpWorker({
+        resourceUrl,
+        server: greetingServer,
+        handlerOptions: { [key]: value },
+      }),
+    ).toThrow(
+      `Clerk error: createClerkMcpWorker from @clerk/mcp-tools/fetch handlerOptions${message}`,
+    );
+  });
+
+  test('accepts zero subscriptions and a disabled keepalive at setup', () => {
+    expect(() =>
+      createClerkMcpWorker({
+        resourceUrl,
+        server: greetingServer,
+        handlerOptions: { maxSubscriptions: 0, keepAliveMs: 0, maxRequestBodySize: 1 },
+      }),
+    ).not.toThrow();
+  });
+
   test('validates a relative resourceUrl before building the metadata route', () => {
     expect(() => createClerkMcpWorker({ resourceUrl: '/mcp', server: greetingServer })).toThrow(
       'Clerk error: createClerkMcpWorker from @clerk/mcp-tools/fetch resourceUrl must be an absolute http or https URL without credentials or a fragment',
