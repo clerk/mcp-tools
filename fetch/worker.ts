@@ -14,6 +14,7 @@ import {
   type McpAuthOptions,
   type WorkerExecutionContext,
   fetchInstrumentHandler,
+  metadataJsonResponse,
   metadataRoute,
 } from './instrument-handler';
 
@@ -28,13 +29,18 @@ import {
  * `server/discover` probe. Narrow it with `isClerkAuthInfo` before reading Clerk fields such as `extra.userId`. It gets
  * no `ctx`: the MCP handler that calls it is shared by every request with the same `env`, and the SDK passes the
  * factory only the auth info, so a Worker whose tools need `ctx.waitUntil` serves its own handler with
- * `clerkInstrumentHandler`. Its return type names only the `connect` method every MCP server has, so these declarations
- * import no SDK type.
+ * `clerkInstrumentHandler`. Its return type uses the SDK 2.x server's structural type so these declarations import
+ * no SDK type.
  */
 export type ClerkMcpServerFactory<Env = ClerkEnv> = (context: {
   authInfo: AuthInfo | undefined;
   env: Env;
-}) => InstrumentableMcpServer | Promise<InstrumentableMcpServer>;
+}) => WorkerMcpServer | Promise<WorkerMcpServer>;
+
+// SDK 1.x also has `connect`, but lacks the protocol-revision API of the SDK 2.x server the handler expects.
+type WorkerMcpServer = InstrumentableMcpServer & {
+  server: { getNegotiatedProtocolVersion(): string | undefined };
+};
 
 /**
  * A change event for the `subscriptions/listen` streams of MCP SDK 2.x, as its `ServerEvent`: each kind is sent as
@@ -61,19 +67,33 @@ export type ClerkMcpEventBus = {
  * which describes each. They are typed here so a Worker type-checks without the SDK installed.
  */
 export type ClerkMcpHandlerOptions = {
-  /** How 2025-era requests are served: `'stateless'`, the default, or `'reject'` */
+  /**
+   * How 2025-era requests are served: `'stateless'`, the default, or `'reject'`
+   */
   legacy?: 'stateless' | 'reject';
-  /** Told of out-of-band errors and rejected requests. It never changes an answer. */
+  /**
+   * Told of out-of-band errors and rejected requests. It never changes an answer.
+   */
   onerror?: (error: Error) => void;
-  /** How a 2026-07-28 answer is shaped: `'auto'`, the default, `'sse'`, or `'json'`, which drops mid-call notifications */
+  /**
+   * How a 2026-07-28 answer is shaped: `'auto'`, the default, `'sse'`, or `'json'`, which drops mid-call notifications
+   */
   responseMode?: 'auto' | 'sse' | 'json';
-  /** The bus the Worker's `notify` publishes on. By default, one in-memory bus for every MCP handler of the Worker. */
+  /**
+   * The bus the Worker's `notify` publishes on. By default, one in-memory bus for every MCP handler of the Worker.
+   */
   bus?: ClerkMcpEventBus;
-  /** How many `subscriptions/listen` streams a handler keeps open at once, 1024 by default */
+  /**
+   * How many `subscriptions/listen` streams a handler keeps open at once, 1024 by default
+   */
   maxSubscriptions?: number;
-  /** The SSE keepalive interval in milliseconds, 15000 by default, or `0` for none */
+  /**
+   * The SSE keepalive interval in milliseconds, 15000 by default, or `0` for none
+   */
   keepAliveMs?: number;
-  /** The largest POST body in bytes the handler reads, 4 MiB by default. A larger one gets a `413`. */
+  /**
+   * The largest POST body in bytes the handler reads, 4 MiB by default. A larger one gets a `413`.
+   */
   maxRequestBodySize?: number;
 };
 
@@ -82,13 +102,21 @@ export type ClerkMcpHandlerOptions = {
  * `createMcpHandler` returns. Safe to call before any request, or with no stream open.
  */
 export type ClerkMcpNotifier = {
-  /** Sends `notifications/tools/list_changed` */
+  /**
+   * Sends `notifications/tools/list_changed`
+   */
   toolsChanged(): void;
-  /** Sends `notifications/prompts/list_changed` */
+  /**
+   * Sends `notifications/prompts/list_changed`
+   */
   promptsChanged(): void;
-  /** Sends `notifications/resources/list_changed` */
+  /**
+   * Sends `notifications/resources/list_changed`
+   */
   resourcesChanged(): void;
-  /** Sends `notifications/resources/updated` for `uri` to the streams subscribed to it */
+  /**
+   * Sends `notifications/resources/updated` for `uri` to the streams subscribed to it
+   */
   resourceUpdated(uri: string): void;
 };
 
@@ -221,7 +249,6 @@ export function createClerkMcpWorker<Env = ClerkEnv, Ctx = WorkerExecutionContex
     return created;
   };
 
-  const isMetadataRequest = metadataRoute(authOptions.resourceUrl);
   const authedFetch = fetchInstrumentHandler<Env, Ctx>(
     async (request, { authInfo, env }) => {
       const handler = await loadMcpHandler(env);
@@ -235,6 +262,8 @@ export function createClerkMcpWorker<Env = ClerkEnv, Ctx = WorkerExecutionContex
       reportingCaller: 'createClerkMcpWorker',
     },
   );
+
+  const isMetadataRequest = metadataRoute(authOptions.resourceUrl);
 
   return {
     notify: {
@@ -270,7 +299,7 @@ async function authorizationServerMetadataResponse(request: Request, env: unknow
   const answer = await authorizationServerMetadataAnswer({
     publishableKey: (env as ClerkEnv | undefined)?.CLERK_PUBLISHABLE_KEY,
   });
-  return Response.json(answer.body, answer);
+  return metadataJsonResponse(request.method, answer);
 }
 
 // What a browser-based MCP client reads from each answer: the challenge, and the 2025 session and protocol headers

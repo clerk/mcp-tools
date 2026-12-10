@@ -144,10 +144,11 @@ export default createClerkMcpWorker<Env>({
 
 ```ts
 const mcpAgent = MyMCP.serve('/mcp');
+type AgentContext = ExecutionContext<{ userId?: string | undefined }>;
 
-const authedHandler = clerkInstrumentHandler<Env>(
+const authedHandler = clerkInstrumentHandler<Env, AgentContext>(
   (request, { authInfo, env, ctx }) => {
-    ctx.props = { userId: isClerkAuthInfo(authInfo) ? authInfo.extra.userId : undefined };
+    ctx.props.userId = isClerkAuthInfo(authInfo) ? authInfo.extra.userId : undefined;
     return mcpAgent.fetch(request, env, ctx);
   },
   { resourceUrl: 'https://mcp.example.com/mcp' },

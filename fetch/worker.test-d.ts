@@ -1,5 +1,6 @@
 // The fetch entry types the MCP SDK 2.x values it takes without importing the SDK, so a Worker type-checks without it.
 // These pin that the SDK's own values still fit those types.
+import type { McpServer as LegacyMcpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import {
   type CreateMcpHandlerOptions,
   type McpHttpHandler,
@@ -23,6 +24,10 @@ describe('createClerkMcpWorker server factory types', () => {
     expectTypeOf(
       async () => new McpServer({ name: 'acme', version: '1.0.0' }),
     ).toExtend<ClerkMcpServerFactory>();
+  });
+
+  test('reject an SDK 1.x McpServer', () => {
+    expectTypeOf<() => LegacyMcpServer>().not.toExtend<ClerkMcpServerFactory>();
   });
 
   test('reject a value that is not a server', () => {

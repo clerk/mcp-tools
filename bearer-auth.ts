@@ -872,6 +872,9 @@ export async function envClerkClient(
     });
   }
 
+  // Another first request may have created the client while this request was loading the backend.
+  const loaded = envClerkClients.get(cacheKey);
+  if (loaded) return loaded;
   const client = backend.createClerkClient(keys);
   envClerkClients.set(cacheKey, client);
   return client;

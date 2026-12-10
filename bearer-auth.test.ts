@@ -484,6 +484,17 @@ describe('envClerkClient', () => {
     });
   });
 
+  test('shares one client across concurrent first requests for the same settings', async () => {
+    const { envClerkClient, createClerkClient } = await freshEnvClient();
+    const [first, second] = await Promise.all([
+      envClerkClient('mcpAuth', keys(1)),
+      envClerkClient('mcpAuth', keys(1)),
+    ]);
+
+    expect(second).toBe(first);
+    expect(createClerkClient).toHaveBeenCalledTimes(1);
+  });
+
   test('builds a different client for different settings', async () => {
     const { envClerkClient, createClerkClient } = await freshEnvClient();
 

@@ -1,6 +1,7 @@
 import type { AuthInfo } from '../mcp-types';
 import {
   type ClerkEnv,
+  type MetadataAnswer,
   type MiddlewareAuthOptions,
   PROTECTED_RESOURCE_WELL_KNOWN,
   type ProtectedResourceMetadataOptions,
@@ -360,5 +361,16 @@ function metadataResponse(
     { resourceUrl, requiredScopes, challengeScopes },
     { publishableKey, url: request.url },
   );
-  return Response.json(answer.body, answer);
+  return metadataJsonResponse(request.method, answer);
+}
+
+/**
+ * Sends the same metadata status and JSON headers for HEAD as for GET, without a body (RFC 9110 section 9.3.2).
+ */
+export function metadataJsonResponse(method: string, answer: MetadataAnswer): Response {
+  if (method !== 'HEAD') return Response.json(answer.body, answer);
+  return new Response(null, {
+    status: answer.status,
+    headers: { 'Content-Type': 'application/json', ...answer.headers },
+  });
 }
