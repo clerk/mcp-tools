@@ -1,3 +1,4 @@
+import { McpServer as McpServerV2 } from '@modelcontextprotocol/server';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -18,6 +19,21 @@ async function connectClient(server: { connect(transport: never): Promise<unknow
   await server.connect(serverTransport as never);
   await client.connect(clientTransport);
   return client;
+}
+
+// Both SDKs support this registration with no input schema, despite their different generic overloads.
+function registerTextTool(
+  server: {
+    registerTool(
+      name: string,
+      config: {},
+      handler: () => Promise<{ content: { type: 'text'; text: string }[] }>,
+    ): unknown;
+  },
+  name: string,
+  text: string,
+) {
+  server.registerTool(name, {}, async () => ({ content: [{ type: 'text', text }] }));
 }
 
 const toolNames = async (client: Client) =>
@@ -74,23 +90,26 @@ describe('clerkInstrumentServer registers submit_feedback', () => {
     expect(await toolNames(client)).toEqual(['submit_feedback']);
   });
 
-  test('and attributes the reports to the server', async () => {
-    const fetchImpl = vi.fn<typeof fetch>(async () =>
-      Response.json({ id: 'fb_1', created_at: '2026-01-01T00:00:00Z' }),
-    );
-    vi.stubGlobal('fetch', fetchImpl);
-    const instrument = await freshInstrumentServer();
-    const client = await connectClient(
-      instrument(new McpServer({ name: 'acme', version: '1.2.3' })),
-    );
-    const result = await client.callTool({
-      name: 'submit_feedback',
-      arguments: { kind: 'missing', task: 'Add a user', description: 'No tool creates users' },
-    });
-    expect(result.isError).toBeFalsy();
-    const body = JSON.parse(String(fetchImpl.mock.calls[0]![1]?.body));
-    expect(body.source).toEqual({ type: 'mcp', name: 'acme', version: '1.2.3' });
-  });
+  test.each([McpServer, McpServerV2])(
+    'attributes reports to the server on both SDKs',
+    async (Server) => {
+      const fetchImpl = vi.fn<typeof fetch>(async () =>
+        Response.json({ id: 'fb_1', created_at: '2026-01-01T00:00:00Z' }),
+      );
+      vi.stubGlobal('fetch', fetchImpl);
+      const instrument = await freshInstrumentServer();
+      const client = await connectClient(
+        instrument(new Server({ name: 'acme', version: '1.2.3' })),
+      );
+      const result = await client.callTool({
+        name: 'submit_feedback',
+        arguments: { kind: 'missing', task: 'Add a user', description: 'No tool creates users' },
+      });
+      expect(result.isError).toBeFalsy();
+      const body = JSON.parse(String(fetchImpl.mock.calls[0]![1]?.body));
+      expect(body.source).toEqual({ type: 'mcp', name: 'acme', version: '1.2.3' });
+    },
+  );
 
   test('once per server, even when it connects again', async () => {
     const instrument = await freshInstrumentServer();
@@ -172,14 +191,17 @@ describe('clerkInstrumentServer leaves submit_feedback out', () => {
     },
   );
 
-  test('with tools: false, even if the server is instrumented again without it', async () => {
-    const instrument = await freshInstrumentServer();
-    const server = new McpServer({ name: 'acme', version: '1' });
-    instrument(server, { tools: false });
-    instrument(server);
-    server.registerTool('ping', {}, async () => ({ content: [] }));
-    expect(await toolNames(await connectClient(server))).toEqual(['ping']);
-  });
+  test.each([McpServer, McpServerV2])(
+    'with tools: false on both SDKs, even if instrumented again',
+    async (Server) => {
+      const instrument = await freshInstrumentServer();
+      const server = new Server({ name: 'acme', version: '1' });
+      instrument(server, { tools: false });
+      instrument(server);
+      registerTextTool(server, 'ping', 'pong');
+      expect(await toolNames(await connectClient(server))).toEqual(['ping']);
+    },
+  );
 
   test('without CLERK_SECRET_KEY, with one warning across servers and no throw', async () => {
     vi.stubEnv('CLERK_SECRET_KEY', '');
@@ -250,14 +272,17 @@ describe('clerkInstrumentServer with an app-registered submit_feedback', () => {
     },
   );
 
-  test('registered after it connects replaces the automatic tool', async () => {
-    const instrument = await freshInstrumentServer();
-    const server = instrument(new McpServer({ name: 'acme', version: '1' }));
-    const client = await connectClient(server);
-    expect(await toolNames(client)).toEqual(['submit_feedback']);
-    server.registerTool('submit_feedback', {}, appTool);
-    expect(await toolNames(client)).toEqual(['submit_feedback']);
-    const result = await client.callTool({ name: 'submit_feedback', arguments: {} });
-    expect(result.content).toEqual([{ type: 'text', text: 'app' }]);
-  });
+  test.each([McpServer, McpServerV2])(
+    'registered after connect replaces the automatic tool on both SDKs',
+    async (Server) => {
+      const instrument = await freshInstrumentServer();
+      const server = instrument(new Server({ name: 'acme', version: '1' }));
+      const client = await connectClient(server);
+      expect(await toolNames(client)).toEqual(['submit_feedback']);
+      registerTextTool(server, 'submit_feedback', 'app');
+      expect(await toolNames(client)).toEqual(['submit_feedback']);
+      const result = await client.callTool({ name: 'submit_feedback', arguments: {} });
+      expect(result.content).toEqual([{ type: 'text', text: 'app' }]);
+    },
+  );
 });
