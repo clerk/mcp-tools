@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import {
   McpServer as McpServerV2,
   ResourceTemplate as ResourceTemplateV2,
@@ -2068,6 +2068,31 @@ describe.each<{
 });
 
 describe('request reports', () => {
+  test('report a failed list request without an item count or error message', async () => {
+    const sink = reportSink();
+    const app = sdkV1ExpressApp((server) => {
+      clerkInstrumentServer(server);
+      server.server.registerCapabilities({ tools: {} });
+      server.server.setRequestHandler(ListToolsRequestSchema, async () => {
+        throw new Error(THROWN_TEXT);
+      });
+    }, sink);
+
+    await withListening(app, async (baseUrl) => {
+      const { client, connected } = connectOAuthClient(new URL(`${baseUrl}/mcp`), fetch, 'token');
+      await connected;
+      await expect(client.listTools()).rejects.toThrow(THROWN_TEXT);
+      await client.close();
+    });
+
+    await vi.waitFor(() => expect(sink.events('list_request')).toHaveLength(1));
+    const [event] = sink.events('list_request');
+    expect(event).toMatchObject({ type: 'list_request', method: 'tools/list' });
+    expect(event).not.toHaveProperty('item_count');
+    expectGoldenShape(sink.bodies);
+    expect(JSON.stringify(sink.bodies)).not.toContain(THROWN_TEXT);
+  });
+
   test('name resources and prompts registered before clerkInstrumentServer only from the request', async () => {
     const sink = reportSink();
     const app = honoApp(
@@ -3351,6 +3376,35 @@ describe.each<AuthFailureAdapter>(['hono', 'express', 'next', 'fetch'])(
 );
 
 describe('auth failure reports under a burst of refused requests', () => {
+  test('keeps the auth failure drain pending until its ingest POST settles', async () => {
+    vi.useFakeTimers();
+    let respond!: (response: Response) => void;
+    const response = new Promise<Response>((resolve) => (respond = resolve));
+    const fetch = vi.fn<typeof globalThis.fetch>(() => response);
+    const reporting = resolveReporting('clerkInstrumentHandler', {
+      fetch,
+      secretKey: SECRET_KEY,
+    });
+    const drain = await reportAuthFailure({
+      caller: 'clerkInstrumentHandler',
+      reporting,
+      answer: { failure: { reason: 'missing_token' }, status: 401, authInfo: undefined },
+      body: { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+      env: { secretKey: undefined, apiUrl: undefined },
+    });
+    let settled = false;
+    const work = drain!()!.then(() => (settled = true));
+    try {
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(settled).toBe(false);
+    } finally {
+      respond(new Response(null, { status: 202 }));
+      await work;
+      vi.useRealTimers();
+    }
+  });
+
   test('keep every tool call, cap the auth failures, and batch them into few requests to the Backend API', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const sink = reportSink();

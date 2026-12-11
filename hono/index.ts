@@ -566,8 +566,8 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
           .catch(() => undefined);
         try {
           c.executionCtx.waitUntil(report);
+          return untilSmallBodyRead(c.req.header('content-length'), body);
         } catch {}
-        return untilSmallBodyRead(c.req.header('content-length'), body);
       }),
   );
 
@@ -577,7 +577,7 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
     const { authInfo } = authenticated;
 
     const request = await requestWithBody(c);
-    if (authInfo) attachAuth(request, authInfo);
+    attachAuth(request, authInfo);
     const keys = env<ClerkEnv>(c);
     const context = beginToolCallContext({
       caller: 'clerkInstrumentHandler',
@@ -602,8 +602,8 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
   };
 }
 
-// The `auth` that `mcp-handler` and other fetch handlers read the auth info from, as `withClerkMcpAuth` sets it
-function attachAuth(request: Request, authInfo: AuthInfo) {
+// Fetch handlers read `request.auth`. Replace upstream auth even when public access admits a request without a token.
+function attachAuth(request: Request, authInfo: AuthInfo | undefined) {
   try {
     (request as Request & { auth?: AuthInfo }).auth = authInfo;
   } catch {}

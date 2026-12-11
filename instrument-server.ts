@@ -87,8 +87,8 @@ const autoRegisteredFeedback = new WeakMap<object, RegisteredFeedbackTool>();
  * It replaces `connect` on this server object only, then wraps the `onmessage` and `send` of each transport the server
  * connects to, so it works the same with every MCP SDK version and with servers that `mcp-handler` creates. Besides
  * tool calls, it reports each `initialize` (and, on protocol revision 2026-07-28, `server/discover`) with the client's
- * name and version, each list request with its item count, and each resource read and prompt get. A tool call that a
- * request without `clerkInstrumentHandler` sends with auth info, such as through `mcpAuth`, logs a one-time
+ * name and version, each list request with an item count on success, and each resource read and prompt get. A tool
+ * call that a request without `clerkInstrumentHandler` sends with auth info, such as through `mcpAuth`, logs a one-time
  * `Clerk warning:`. Handlers can read the message's trace using `getMcpTraceContext()`, whether reporting is on or off.
  *
  * It also wraps `registerTool`, `registerResource` and `registerPrompt`, and `tool`, `resource` and `prompt` on MCP
@@ -632,8 +632,8 @@ function observeMethod(server: object, method: string, params: Params): Observed
   const itemsKey = LIST_ITEMS[method];
   if (itemsKey !== undefined) {
     return (response) => {
-      if (response.error !== undefined) return undefined;
-      const items = (response.result as Params)?.[itemsKey];
+      const items =
+        response.error === undefined ? (response.result as Params)?.[itemsKey] : undefined;
       return {
         fields: {
           type: 'list_request',
