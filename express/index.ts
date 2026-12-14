@@ -143,11 +143,9 @@ interface NodeStreamableHttpTransport {
  *   streamableHttpHandler(createServer, StreamableHTTPServerTransport),
  * );
  * ```
- * @deprecated Use `clerkInstrumentHandler(handler, options)`, which takes the same options, authenticates each request
- * the same way, and reports MCP activity to Clerk unless you pass `reporting: false`. Replace `mcpAuth(options)` and
- * the MCP handler after it with `clerkInstrumentHandler(handler, options)`, where `handler` is the handler
- * `createMcpHandler` from `@modelcontextprotocol/server` returns. `mcpAuth` will be removed in `@clerk/mcp-tools` 2.0.
- * See https://github.com/clerk/mcp-tools#migrating-to-clerkinstrumenthandler
+ * @deprecated Use `clerkInstrumentHandler(handler, options)` instead, with the same options and the handler
+ * `createMcpHandler` from `@modelcontextprotocol/server` returns. It also reports MCP activity to Clerk. `mcpAuth` will
+ * be removed in `@clerk/mcp-tools` 2.0. See https://github.com/clerk/mcp-tools#migrating-to-clerkinstrumenthandler
  */
 export function mcpAuth(options: MiddlewareAuthOptions<express.Request>) {
   warnMcpAuthDeprecated();
@@ -541,10 +539,9 @@ function getRequestUrl(req: express.Request): string | undefined {
  * @typeParam Transport - The transport the class creates, inferred from the class alone
  * @typeParam Server - The server `createServer` returns. It is a separate type parameter so that `Transport` is not
  * inferred from the SDK's general `Transport` interface, which `McpServer.connect` takes.
- * @deprecated If you use MCP SDK 1.x (`@modelcontextprotocol/sdk`), upgrade to MCP SDK 2.x
- * (`@modelcontextprotocol/server`): SDK 1.x can't serve protocol revision 2026-07-28 or `server/discover`, so
- * clients fall back to an older revision. On SDK 2.x, serve the handler `createMcpHandler` returns with
- * `clerkInstrumentHandler(handler, options)`. `streamableHttpHandler` will be removed in `@clerk/mcp-tools` 2.0.
+ * @deprecated Move to MCP SDK 2.x (`@modelcontextprotocol/server`) and serve the handler `createMcpHandler` returns
+ * with `clerkInstrumentHandler(handler, options)` instead. `streamableHttpHandler` will be removed in
+ * `@clerk/mcp-tools` 2.0. See https://github.com/clerk/mcp-tools#migrating-to-clerkinstrumenthandler
  */
 export function streamableHttpHandler<
   Transport extends NodeStreamableHttpTransport,

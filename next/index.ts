@@ -303,9 +303,8 @@ const withClerkMcpAuthCallForm =
  *   resourceUrl: "https://mcp.example.com/mcp",
  * });
  * ```
- * @deprecated Replace `withClerkMcpAuth(handler, options)` with `clerkInstrumentHandler(handler, options)`, which takes
- * the same handler and options, authenticates each request the same way, and reports MCP activity to Clerk unless you
- * pass `reporting: false`. `withClerkMcpAuth` will be removed in `@clerk/mcp-tools` 2.0. See
+ * @deprecated Use `clerkInstrumentHandler(handler, options)` instead, with the same handler and options. It also
+ * reports MCP activity to Clerk. `withClerkMcpAuth` will be removed in `@clerk/mcp-tools` 2.0. See
  * https://github.com/clerk/mcp-tools#migrating-to-clerkinstrumenthandler
  */
 export function withClerkMcpAuth(

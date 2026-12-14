@@ -2,10 +2,10 @@
 // `@deprecated` tag, so editors and agents reading the declarations see the same text the warning logs.
 // `streamableHttpHandler`'s deprecation is in `streamable-http-deprecation.ts`.
 export const MCP_AUTH_DEPRECATION =
-  'Use `clerkInstrumentHandler(handler, options)`, which takes the same options, authenticates each request the same way, and reports MCP activity to Clerk unless you pass `reporting: false`. Replace `mcpAuth(options)` and the MCP handler after it with `clerkInstrumentHandler(handler, options)`, where `handler` is the handler `createMcpHandler` from `@modelcontextprotocol/server` returns. `mcpAuth` will be removed in `@clerk/mcp-tools` 2.0. See https://github.com/clerk/mcp-tools#migrating-to-clerkinstrumenthandler';
+  'Use `clerkInstrumentHandler(handler, options)` instead, with the same options and the handler `createMcpHandler` from `@modelcontextprotocol/server` returns. It also reports MCP activity to Clerk. `mcpAuth` will be removed in `@clerk/mcp-tools` 2.0. See https://github.com/clerk/mcp-tools#migrating-to-clerkinstrumenthandler';
 
 export const WITH_CLERK_MCP_AUTH_DEPRECATION =
-  'Replace `withClerkMcpAuth(handler, options)` with `clerkInstrumentHandler(handler, options)`, which takes the same handler and options, authenticates each request the same way, and reports MCP activity to Clerk unless you pass `reporting: false`. `withClerkMcpAuth` will be removed in `@clerk/mcp-tools` 2.0. See https://github.com/clerk/mcp-tools#migrating-to-clerkinstrumenthandler';
+  'Use `clerkInstrumentHandler(handler, options)` instead, with the same handler and options. It also reports MCP activity to Clerk. `withClerkMcpAuth` will be removed in `@clerk/mcp-tools` 2.0. See https://github.com/clerk/mcp-tools#migrating-to-clerkinstrumenthandler';
 
 // Module-level, so an app that sets up auth in several places, or with both the Express and Hono adapters, warns once
 // per process for each function
