@@ -295,7 +295,7 @@ By default, Clerk records each tool call your MCP server answers: the tool, whet
 It takes both calls from the [Quick Start](#with-clerk-authentication):
 
 - `clerkInstrumentHandler(handler, options)` on the route knows who made each request.
-- `clerkInstrumentServer(server)` where each MCP server is created sees each tool call and the other requests below. It replaces `connect` on that server object only, and changes nothing a client sees. Call it before registering tools, resources, and prompts: it also wraps `registerTool`, `registerResource`, and `registerPrompt`, and `tool`, `resource`, and `prompt` on MCP SDK 1.x, to time each handler, tell a throw from a returned error, and name each resource read by the resource it matched. Anything registered before it, or whose callback is replaced with `update({ callback })`, is reported without them.
+- `clerkInstrumentServer(server)` where each MCP server is created sees each tool call and the other requests below. It replaces `connect` on that server object only. With a secret key, it also adds the [`submit_feedback` tool](../README.md#collecting-feedback-from-agents) to the server's tool list; pass `clerkInstrumentServer(server, { tools: false })` to leave it out. Call it before registering tools, resources, and prompts: it also wraps `registerTool`, `registerResource`, and `registerPrompt`, and `tool`, `resource`, and `prompt` on MCP SDK 1.x, to time each handler, tell a throw from a returned error, and name each resource read by the resource it matched. Anything registered before it, or whose callback is replaced with `update({ callback })`, is reported without them.
 
 A POST whose server was never passed to `clerkInstrumentServer` logs a one-time `Clerk warning:`, and so does an instrumented server answering a call that the deprecated `mcpAuth` authenticated.
 
@@ -343,6 +343,8 @@ clerkInstrumentHandler(handler, { ...mcpAuthOptions, reporting: false });
 ```
 
 Pass `reporting: false` in your own tests too, so test runs don't send activity to Clerk.
+
+With `reporting` left out, a route that verifies tokens with its own `clerkClient` or `verifyToken` doesn't send user, OAuth client, access token, or organization IDs, since that client may belong to another Clerk instance than the secret key reports go to. Set `reporting`, for example to `true`, to send them.
 
 `reporting: false` turns off every report: tool calls, the other requests above, and auth failures. `clerkInstrumentServer` still registers the [`submit_feedback` tool](../README.md#collecting-feedback-from-agents), which is separate: agents call it to send feedback to Clerk. Pass `clerkInstrumentServer(server, { tools: { feedback: false } })` to leave it out too. To keep reporting but leave out who made each call, pass `reporting: { identity: false }` instead. A server without a Clerk secret key, from `reporting.secretKey` or `CLERK_SECRET_KEY`, can't report, and logs a one-time `Clerk warning:` until it has one or sets `reporting: false`.
 

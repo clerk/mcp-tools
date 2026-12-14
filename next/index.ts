@@ -484,7 +484,7 @@ export function clerkInstrumentHandler(
   );
   const { reporting: reportingOption, ...authOptions } = options;
   assertMcpAuthOptions('clerkInstrumentHandler', authOptions, new Set(['onAuthFailure']));
-  const reporting = resolveReporting('clerkInstrumentHandler', reportingOption);
+  const reporting = resolveReporting('clerkInstrumentHandler', reportingOption, authOptions);
   const authenticate = nextAuthenticator(
     'clerkInstrumentHandler from @clerk/mcp-tools/next',
     'clerkInstrumentHandler',

@@ -505,6 +505,7 @@ Pass `reporting: false` in your own tests too, so test runs don't send activity 
 
 - `reporting: false` turns off every report: tool calls, the `initialize`, list, resource read, and prompt get requests, and auth failures. `clerkInstrumentServer` still registers the [`submit_feedback` tool](#collecting-feedback-from-agents), which is separate: pass `clerkInstrumentServer(server, { tools: { feedback: false } })` to leave it out too.
 - To keep reporting but send less, pass an options object instead: `reporting: { identity: false }` leaves out the user, OAuth client, access token, and organization IDs, and `reporting: { tools: (name) => name !== 'healthcheck' }` leaves out the calls to the tools it returns `false` for.
+- With `reporting` left out, a route that verifies tokens with its own `clerkClient` or `verifyToken` doesn't send the user, OAuth client, access token, or organization IDs: that client may belong to another Clerk instance than the secret key reports go to. Set `reporting`, for example to `true`, to send them.
 - A server without a Clerk secret key, from `reporting.secretKey` or the `CLERK_SECRET_KEY` environment variable, can't report. It logs a one-time `Clerk warning:` until it has a key or sets `reporting: false`, as a server that verifies tokens with its own `verifyToken` may want to.
 - The deprecated `mcpAuth`, `withClerkMcpAuth`, and `streamableHttpHandler` never report.
 

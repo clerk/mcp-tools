@@ -2424,6 +2424,36 @@ describe('request reports', () => {
   });
 });
 
+describe('identity with a clerkClient option', () => {
+  // The client may verify tokens for another instance than CLERK_SECRET_KEY, whose reports would then carry its users
+  test.each([
+    ['left out', {}, undefined],
+    ['set', { reporting: true }, USER_ID],
+  ])('with reporting %s, sends the user ID: %s', async (_name, options, userId) => {
+    vi.stubEnv('CLERK_SECRET_KEY', SECRET_KEY);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const events = () =>
+      fetchSpy.mock.calls
+        .filter(([input]) =>
+          (input instanceof Request ? input.url : String(input)).includes('/v1/mcp_events'),
+        )
+        .flatMap(([, init]) => (JSON.parse(String(init?.body)) as ReportBody).events)
+        .filter((event) => event.type === 'tool_call');
+    try {
+      const app = honoApp(sdkV2Handler(), options as Partial<honoAdapter.McpAuthOptions>);
+      const response = await app.fetch(RESOURCE_URL, toolCallInit('ping'));
+      expect(response.status).toBe(200);
+      await response.text();
+      await app.settled();
+      await vi.waitFor(() => expect(events()).toHaveLength(1), { timeout: 3000 });
+      expect(events()[0]?.user_id).toBe(userId);
+    } finally {
+      fetchSpy.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 describe('client IDs in reports', () => {
   const CLIENT_ID_URL = 'https://app.example.com/oauth/client-metadata.json';
 
@@ -2569,6 +2599,22 @@ describe('reporting options', () => {
     expect(resolveReporting('clerkInstrumentHandler', {})).toEqual(defaults);
     expect(resolveReporting('clerkInstrumentHandler', false)).toBeUndefined();
   });
+
+  // Its own client or verifier may belong to another instance than the reporting key, so IDs need `reporting` set
+  test.each([{ clerkClient: {} }, { verifyToken: () => undefined }])(
+    'leaves identity off with reporting left out and %o',
+    (authOptions) => {
+      expect(resolveReporting('clerkInstrumentHandler', undefined, authOptions)?.identity).toBe(
+        false,
+      );
+      expect(resolveReporting('clerkInstrumentHandler', true, authOptions)?.identity).toBe(true);
+      expect(resolveReporting('clerkInstrumentHandler', {}, authOptions)?.identity).toBe(true);
+      expect(
+        resolveReporting('clerkInstrumentHandler', undefined, { resourceUrl: RESOURCE_URL })
+          ?.identity,
+      ).toBe(true);
+    },
+  );
 
   test.each([
     ['an unknown key', { ipAdress: false }, 'reporting has no ipAdress option'],
@@ -3024,7 +3070,7 @@ test.each<AuthFailureAdapter>(['hono', 'express', 'next'])(
     });
     const answer = await sendToAdapter(
       adapter,
-      {},
+      { reporting: false },
       RESOURCE_URL,
       withTraceparent(toolCallInit('ping')),
       handler,

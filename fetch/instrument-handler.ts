@@ -194,7 +194,7 @@ export function fetchInstrumentHandler<Env, Ctx>(
   );
   const { reporting: reportingOption, ...authOptions } = options;
   assertMcpAuthOptions(caller, authOptions, new Set(['onAuthFailure']));
-  const reporting = resolveReporting(reportingCaller, reportingOption);
+  const reporting = resolveReporting(reportingCaller, reportingOption, authOptions);
 
   const authenticate = createBearerAuth(
     caller,

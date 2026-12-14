@@ -823,6 +823,7 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
     const warnings = warn.mock.calls.flat().join('\n');
     expect(warnings).toContain('no CLERK_SECRET_KEY secret with a string value');
     expect(warnings).toContain('needs the CLERK_SECRET_KEY environment variable');
+    expect(warnings).toContain('Set the Secret Key as a Worker secret with a string value');
     vi.unstubAllEnvs();
   });
 
@@ -1159,6 +1160,39 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
     expect(tooLarge.status).toBe(413);
     expect(streamed.status).toBe(200);
     expect(streamed.headers.get('content-type')).toContain('text/event-stream');
+  });
+
+  // MCP SDK 2.x answers a listen request from the capabilities the server has before it connects, so the tool has to
+  // be there by then, or a server whose only tool is submit_feedback would never announce tools it adds later
+  test('acknowledges tool list changes for a server whose only tool is submit_feedback', async () => {
+    const worker = createClerkMcpWorker({
+      resourceUrl,
+      server: () => new McpServer({ name: 'empty', version: '1.0.0' }),
+    });
+    const abort = new AbortController();
+    const response = await worker.fetch(
+      new Request(
+        modernRequest(accessToken(), 'subscriptions/listen', {
+          notifications: { toolsListChanged: true },
+        }),
+        {
+          signal: abort.signal,
+        },
+      ),
+      workerEnv,
+      ctx,
+    );
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    let text = '';
+    while (!text.includes('notifications')) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      text += new TextDecoder().decode(value);
+    }
+    abort.abort();
+    await reader.cancel();
+    expect(text).toContain('"toolsListChanged":true');
   });
 
   test('publishes notify events on the bus passed in handlerOptions, before any request too', () => {
