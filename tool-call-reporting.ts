@@ -26,9 +26,10 @@ import {
 export type ReportingOptions = {
   /**
    * Whether to send the Clerk user ID, OAuth client ID, access token ID, and organization ID of a token Clerk
-   * verified, as `toClerkAuthInfo` marks it. Defaults to `true`. They are sent with the reporting secret key, so if
-   * tokens may be verified by another Clerk instance than that key's, such as with a `clerkClient` for another
-   * instance or `clerkMiddleware` choosing the instance per request, pass `false`.
+   * verified, as `toClerkAuthInfo` marks it. Defaults to `true`. They go to the instance of the reporting key
+   * (`secretKey`, or else `CLERK_SECRET_KEY`), so if tokens may be verified by another Clerk instance than that key's,
+   * such as with a `clerkClient` for another instance or `clerkMiddleware` choosing the instance per request, pass
+   * `false`.
    */
   identity?: boolean | undefined;
   /**
