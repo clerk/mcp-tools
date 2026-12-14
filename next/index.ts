@@ -303,8 +303,8 @@ const withClerkMcpAuthCallForm =
  *   resourceUrl: "https://mcp.example.com/mcp",
  * });
  * ```
- * @deprecated Use `clerkInstrumentHandler(handler, options)` instead, with the same handler and options. It also
- * reports MCP activity to Clerk. `withClerkMcpAuth` will be removed in `@clerk/mcp-tools` 2.0. See
+ * @deprecated Use `clerkInstrumentHandler(handler, options)` instead, with the same handler and options.
+ * `withClerkMcpAuth` will be removed in `@clerk/mcp-tools` 2.0. See
  * https://github.com/clerk/mcp-tools#migrating-to-clerkinstrumenthandler
  */
 export function withClerkMcpAuth(

@@ -144,8 +144,8 @@ interface NodeStreamableHttpTransport {
  * );
  * ```
  * @deprecated Use `clerkInstrumentHandler(handler, options)` instead, with the same options and the handler
- * `createMcpHandler` from `@modelcontextprotocol/server` returns. It also reports MCP activity to Clerk. `mcpAuth` will
- * be removed in `@clerk/mcp-tools` 2.0. See https://github.com/clerk/mcp-tools#migrating-to-clerkinstrumenthandler
+ * `createMcpHandler` from `@modelcontextprotocol/server` returns. `mcpAuth` will be removed in `@clerk/mcp-tools` 2.0.
+ * See https://github.com/clerk/mcp-tools#migrating-to-clerkinstrumenthandler
  */
 export function mcpAuth(options: MiddlewareAuthOptions<express.Request>) {
   warnMcpAuthDeprecated();
