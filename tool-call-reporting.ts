@@ -834,8 +834,9 @@ export function reportingSecretKey(
   reporting: ToolCallReporting,
   env: { secretKey: string | undefined },
 ): string | undefined {
-  const secretKey = reporting.secretKey ?? env.secretKey;
-  if (secretKey?.trim()) return secretKey;
+  const secretKey: unknown = reporting.secretKey ?? env.secretKey;
+  // A Worker binding that isn't a string, such as a Secrets Store binding, is no key
+  if (typeof secretKey === 'string' && secretKey.trim()) return secretKey;
   warnOnce(
     'secret-key',
     `Clerk warning: ${caller} needs the CLERK_SECRET_KEY environment variable or reporting.secretKey to report MCP activity, so nothing is reported. ${TURN_OFF_HINT}`,

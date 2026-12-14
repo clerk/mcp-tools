@@ -766,18 +766,20 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
   });
 
   test.each([
-    { reporting: true, tools: ['whoami', 'submit_feedback'] },
-    { reporting: false, tools: ['whoami'] },
+    { reporting: 'on', tools: ['whoami', 'submit_feedback'] },
+    { reporting: 'left out', tools: ['whoami', 'submit_feedback'] },
+    { reporting: 'false', tools: ['whoami'] },
   ])(
-    'lists submit_feedback, built from the Worker env keys, only with reporting on (reporting: $reporting)',
+    'lists submit_feedback, built from the Worker env keys, only with reporting on (reporting $reporting)',
     async ({ reporting, tools }) => {
       vi.stubEnv('CLERK_SECRET_KEY', '');
       const worker = createClerkMcpWorker({
         resourceUrl,
         server: greetingServer,
-        reporting: reporting
-          ? { fetch: vi.fn<typeof fetch>(async () => new Response(null)) }
-          : false,
+        ...(reporting === 'on' && {
+          reporting: { fetch: vi.fn<typeof fetch>(async () => new Response(null)) },
+        }),
+        ...(reporting === 'false' && { reporting: false }),
       });
 
       const res = await worker.fetch(modernRequest(accessToken(), 'tools/list'), workerEnv, ctx);
@@ -788,6 +790,36 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
       vi.unstubAllEnvs();
     },
   );
+
+  // A Secrets Store binding is an object with `get()`, so a custom verifier's Worker can have one under this name
+  test('serves a Worker whose CLERK_SECRET_KEY binding is not a string, warning that it cannot report', async () => {
+    vi.stubEnv('CLERK_SECRET_KEY', '');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const worker = createClerkMcpWorker({
+      resourceUrl,
+      server: greetingServer,
+      verifyToken: (token) => ({
+        token,
+        clientId: 'client_123',
+        scopes: [],
+        expiresAt: Date.now() / 1000 + 60,
+        extra: { userId: 'user_123' },
+      }),
+    });
+    const env = { ...workerEnv, CLERK_SECRET_KEY: { get: async () => 'sk_test_store' } };
+
+    const res = await worker.fetch(
+      modernRequest('t', 'tools/list'),
+      env as unknown as typeof workerEnv,
+      ctx,
+    );
+
+    const message = await rpcMessage(res);
+    expect(message.error).toBeUndefined();
+    expect(message.result.tools.map((tool: { name: string }) => tool.name)).toEqual(['whoami']);
+    expect(warn.mock.calls.flat().join('\n')).toContain('no CLERK_SECRET_KEY binding');
+    vi.unstubAllEnvs();
+  });
 
   test.each([false as const, { feedback: false }])(
     'keeps reporting on without registering feedback with tools: %j',

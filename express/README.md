@@ -107,6 +107,7 @@ import jwt from 'jsonwebtoken';
 import { type AuthInfo, McpServer, createMcpHandler } from '@modelcontextprotocol/server';
 import {
   clerkInstrumentHandler,
+  clerkInstrumentServer,
   generateProtectedResourceMetadata,
 } from '@clerk/mcp-tools/express';
 
@@ -137,6 +138,8 @@ async function verifyToken(token: string): Promise<AuthInfo | undefined> {
 
 function createServer() {
   const server = new McpServer({ name: 'custom-auth-server', version: '1.0.0' });
+  // Before registering tools, so Clerk sees each tool call
+  clerkInstrumentServer(server);
 
   // The auth info is what `verifyToken` returned, so the user ID is the token's `sub`
   server.registerTool(
@@ -270,16 +273,6 @@ app.all(
 
 By default, Clerk records each tool call your MCP server answers: the tool, whether it succeeded, how long it took, and who called it. The calls show up in your instance's MCP analytics and audit log. Tool arguments and results are never sent. To turn reporting off, pass `reporting: false`: see [Turning reporting off](#turning-reporting-off).
 
-### Turning reporting off
-
-Reporting is on by default. To turn it off, add `reporting: false` to the options of `clerkInstrumentHandler`, keeping the others. No MCP activity is then reported, and the instance's MCP analytics and audit log show none from this server:
-
-```ts
-clerkInstrumentHandler(handler, { ...mcpAuthOptions, reporting: false });
-```
-
-`reporting: false` turns off every report: tool calls, the other requests below, and auth failures. `clerkInstrumentServer` still registers the [`submit_feedback` tool](../README.md#collecting-feedback-from-agents), which is separate: agents call it to send feedback to Clerk. Pass `clerkInstrumentServer(server, { tools: { feedback: false } })` to leave it out too. To keep reporting but leave out who made each call, pass `reporting: { identity: false }` instead. A server without a Clerk secret key, from `reporting.secretKey` or `CLERK_SECRET_KEY`, can't report, and logs a one-time `Clerk warning:` until it has one or sets `reporting: false`.
-
 It takes both calls from the [Quick Start](#example-with-clerk-authentication):
 
 - `clerkInstrumentHandler(handler, options)` on the route knows who made each request.
@@ -319,6 +312,16 @@ const mcpAuthOptions = {
 Unknown keys and invalid values throw a `Clerk error:` when the handler is created. Reports go to the Backend API's `POST /v1/mcp_events` in batches of up to 100: as each response ends, about a second after a call, as soon as 100 are waiting, and before the process exits. Sending as the response ends keeps reports from waiting on a timer that a serverless platform may freeze, or a process stop may cut short. Sending them never delays or fails an MCP request: a batch the Backend API refuses, or that can't reach it, is dropped with a one-time `Clerk warning:`. At most 1,000 reports wait to be sent while the Backend API is slow to answer; past that the oldest are dropped, with a one-time `Clerk warning:`. A call without a token, which `publicAccess` lets through, is not reported.
 
 With `reporting` on, `clerkInstrumentHandler` also reports each request it answers with a `401` or `403` challenge or a `421`, so you can see where agents get stuck before their first call. The report has the `reason` (`missing_token`, `malformed_token`, `invalid_token`, `insufficient_scope`, or `misdirected_request`), the HTTP status, the verifier's code for a rejected token, such as `token-invalid` (never its message), and the JSON-RPC method and tool name of the request's first message, read from a copy of a JSON body up to 64 KiB, so the request itself is untouched. The `serverName` option applies to it as it does to tool calls, and a tool `tools` returns `false` for is reported without its name. Only a `403` carries the Clerk user, OAuth client, access token, and organization IDs, of the token Clerk verified that lacked the scopes; a `401` or `421` has none. The `400` to a request without a URL and the server error when a token could not be verified at all are not reported. The answer is sent first and the body read afterwards, so reporting never delays it. Since anyone can cause an auth failure, at most 100 a minute are reported for each secret key, and they wait apart from tool calls, so a burst of them never pushes a tool call out. Each is sent as its response ends, one send at a time for each reporter, so the ones refused while a send is in flight go out together in the next batch. They aren't held back to be batched, so refused requests that arrive one after another can each make a request to Clerk; the cap of 100 a minute for each secret key is what bounds those requests.
+
+### Turning reporting off
+
+Reporting is on by default. To turn it off, add `reporting: false` to the options of `clerkInstrumentHandler`, keeping the others. No MCP activity is then reported, and the instance's MCP analytics and audit log show none from this server:
+
+```ts
+clerkInstrumentHandler(handler, { ...mcpAuthOptions, reporting: false });
+```
+
+`reporting: false` turns off every report: tool calls, the other requests above, and auth failures. `clerkInstrumentServer` still registers the [`submit_feedback` tool](../README.md#collecting-feedback-from-agents), which is separate: agents call it to send feedback to Clerk. Pass `clerkInstrumentServer(server, { tools: { feedback: false } })` to leave it out too. To keep reporting but leave out who made each call, pass `reporting: { identity: false }` instead. A server without a Clerk secret key, from `reporting.secretKey` or `CLERK_SECRET_KEY`, can't report, and logs a one-time `Clerk warning:` until it has one or sets `reporting: false`.
 
 ## Protected Resource Metadata
 

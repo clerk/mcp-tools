@@ -239,13 +239,16 @@ function registerFeedback(server: object, { secretKey, apiUrl }: ClerkInstrument
   const tools = (server as { _registeredTools?: object })._registeredTools;
   if (tools && Object.hasOwn(tools, SUBMIT_FEEDBACK_TOOL_NAME)) return;
   // A blank `secretKey` is no key, so the environment variable is used
-  const key = secretKey?.trim() ? secretKey : envVar(server, 'CLERK_SECRET_KEY');
-  if (!key?.trim()) {
+  const key: unknown = secretKey?.trim() ? secretKey : envVar(server, 'CLERK_SECRET_KEY');
+  // A Worker binding that isn't a string, such as a Secrets Store binding, is no key
+  if (typeof key !== 'string' || !key.trim()) {
     // Servers are often created per request, so warn once
     if (!warnedNoFeedbackKey) {
       warnedNoFeedbackKey = true;
       console.warn(
-        'Clerk warning: clerkInstrumentServer did not register the submit_feedback tool because no secret key was found. Set CLERK_SECRET_KEY, pass { secretKey }, or pass { tools: { feedback: false } } to turn the tool off',
+        workerFeedbackEnv.has(server)
+          ? 'Clerk warning: createClerkMcpWorker did not register the submit_feedback tool because the Worker has no CLERK_SECRET_KEY binding. Add the binding, or pass tools: false to createClerkMcpWorker to turn the tool off'
+          : 'Clerk warning: clerkInstrumentServer did not register the submit_feedback tool because no secret key was found. Set CLERK_SECRET_KEY, pass { secretKey }, or pass { tools: { feedback: false } } to turn the tool off',
       );
     }
     return;

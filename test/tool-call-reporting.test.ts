@@ -2413,8 +2413,9 @@ describe('request reports', () => {
   });
 
   test('send nothing when reporting is off', async () => {
+    vi.stubEnv('CLERK_SECRET_KEY', SECRET_KEY);
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
-    const app = honoApp(everythingV2Handler());
+    const app = honoApp(everythingV2Handler(), { reporting: false });
 
     await useEverything(app.fetch);
     await app.settled();
@@ -3255,8 +3256,14 @@ describe.each<AuthFailureAdapter>(['hono', 'express', 'next', 'fetch'])(
     );
 
     test('are not sent when reporting is off', async () => {
+      vi.stubEnv('CLERK_SECRET_KEY', SECRET_KEY);
       const fetchSpy = vi.spyOn(globalThis, 'fetch');
-      const answer = await sendToAdapter(adapter, {}, RESOURCE_URL, authFailureInit(undefined));
+      const answer = await sendToAdapter(
+        adapter,
+        { reporting: false },
+        RESOURCE_URL,
+        authFailureInit(undefined),
+      );
 
       expect(answer.status).toBe(401);
       expect(
