@@ -1637,6 +1637,11 @@ describe.each(authApps)('%s insufficient_scope challenge', (_name, mount) => {
 
 // A body the auth check can't read can't be open, so a request without a token gets the 401 challenge that starts
 // sign-in, as it did before `discoverable` was on by default, and a one-time warning names the fix.
+// The deprecated `mcpAuth` and `withClerkMcpAuth` also warn, once per process, when created, so a test run on its own
+// sees that warning too
+const bodyWarnings = (warn: { mock: { calls: unknown[][] } }) =>
+  warn.mock.calls.map(([message]) => String(message)).filter((m) => !m.includes('is deprecated'));
+
 describe('express without express.json()', () => {
   function appWithoutJsonParser(options: object) {
     const app = express();
@@ -1664,8 +1669,7 @@ describe('express without express.json()', () => {
         expect(res.status).toBe(401);
         expect(res.challenge).toMatch(/^Bearer resource_metadata="/);
       }
-      expect(warn).toHaveBeenCalledOnce();
-      expect(warn).toHaveBeenCalledWith(warning);
+      expect(bodyWarnings(warn)).toEqual([warning]);
       warn.mockRestore();
     },
   );
@@ -1682,7 +1686,7 @@ describe('express without express.json()', () => {
       authorization: 'Bearer token-1',
     });
     expect(withToken).toMatchObject({ status: 200, body: { reached: true } });
-    expect(warn).not.toHaveBeenCalled();
+    expect(bodyWarnings(warn)).toEqual([]);
     warn.mockRestore();
   });
 });
@@ -1758,8 +1762,7 @@ describe('hono after a middleware read the raw request', () => {
         expect(res.status).toBe(401);
         expect(res.challenge).toMatch(/^Bearer resource_metadata="/);
       }
-      expect(warn).toHaveBeenCalledOnce();
-      expect(warn).toHaveBeenCalledWith(warning);
+      expect(bodyWarnings(warn)).toEqual([warning]);
       warn.mockRestore();
     },
   );
@@ -1772,7 +1775,7 @@ describe('hono after a middleware read the raw request', () => {
     });
 
     expect(res).toMatchObject({ status: 200, body: { reached: true } });
-    expect(warn).not.toHaveBeenCalled();
+    expect(bodyWarnings(warn)).toEqual([]);
     warn.mockRestore();
   });
 });
@@ -1800,8 +1803,9 @@ describe('next after the request body was read', () => {
       expect(res.status).toBe(401);
       expect(res.challenge).toMatch(/^Bearer resource_metadata="/);
     }
-    expect(warn).toHaveBeenCalledOnce();
-    expect(warn.mock.calls[0]?.[0]).toMatch(/^Clerk warning: .*request\.clone\(\)\.json\(\)/);
+    const warnings = bodyWarnings(warn);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/^Clerk warning: .*request\.clone\(\)\.json\(\)/);
     warn.mockRestore();
   });
 

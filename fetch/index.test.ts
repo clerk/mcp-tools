@@ -826,6 +826,24 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
     vi.unstubAllEnvs();
   });
 
+  // A misspelled key would otherwise leave submit_feedback on, so it fails at setup like other options
+  test.each([{ submit_feedback: false }, { feedback: 'no' }, true, []])(
+    'refuses tools: %j at setup',
+    (tools) => {
+      const options = { resourceUrl, server: greetingServer, tools } as unknown as Parameters<
+        typeof createClerkMcpWorker
+      >[0];
+      expect(() => createClerkMcpWorker(options)).toThrow(
+        'Clerk error: tools must be false or an object with an optional boolean feedback flag',
+      );
+      expect(() =>
+        clerkInstrumentServer(new McpServer({ name: 'test', version: '1.0.0' }), {
+          tools,
+        } as unknown as Parameters<typeof clerkInstrumentServer>[1]),
+      ).toThrow('Clerk error: tools must be false');
+    },
+  );
+
   test.each([false as const, { feedback: false }])(
     'keeps reporting on without registering feedback with tools: %j',
     async (tools) => {

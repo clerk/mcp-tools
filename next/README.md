@@ -139,7 +139,7 @@ export {
 
 Wraps a Next.js MCP route handler so that every request needs a valid bearer token: the route handler `createMcpHandler` from `mcp-handler` returns, the handler `createMcpHandler` from `@modelcontextprotocol/server` returns, or a function `(req, { authInfo }) => Response`. By default Clerk verifies the OAuth access token, including that its `aud` claim includes `resourceUrl`. Pass `verifyToken` to verify tokens with your own function instead. It takes the same options as `clerkInstrumentHandler` in the Express and Hono adapters, plus `onAuthFailure`.
 
-`withClerkMcpAuth(handler, options)`, which it replaces, is deprecated and will be removed in 2.0. It takes the same options except `reporting`, which it refuses with a `Clerk error:`, and logs a one-time `Clerk warning:` naming `clerkInstrumentHandler`. To migrate, rename `withClerkMcpAuth` to `clerkInstrumentHandler`: the handler and options stay the same. See [Migrating to `clerkInstrumentHandler`](../README.md#migrating-to-clerkinstrumenthandler).
+`withClerkMcpAuth(handler, options)`, which it replaces, is deprecated and will be removed in 2.0. It takes the same options except `reporting`, which it refuses with a `Clerk error:`, and logs a one-time `Clerk warning:` naming `clerkInstrumentHandler`. To migrate, rename `withClerkMcpAuth` to `clerkInstrumentHandler`: the handler and options stay the same. Then call `clerkInstrumentServer(server)` first in the `createMcpHandler` callback, so tool calls are reported. See [Migrating to `clerkInstrumentHandler`](../README.md#migrating-to-clerkinstrumenthandler).
 
 **Options:**
 
@@ -255,6 +255,8 @@ Reporting is on by default. To turn it off, add `reporting: false` to the option
 ```ts
 clerkInstrumentHandler(handler, { ...mcpAuthOptions, reporting: false });
 ```
+
+Pass `reporting: false` in your own tests too, so test runs don't send activity to Clerk.
 
 `reporting: false` turns off every report: tool calls, the other requests above, and auth failures. `clerkInstrumentServer` still registers the [`submit_feedback` tool](../README.md#collecting-feedback-from-agents), which is separate: agents call it to send feedback to Clerk. Pass `clerkInstrumentServer(server, { tools: { feedback: false } })` to leave it out too. To keep reporting but leave out who made each call, pass `reporting: { identity: false }` instead. A server without a Clerk secret key, from `reporting.secretKey` or `CLERK_SECRET_KEY`, can't report, and logs a one-time `Clerk warning:` until it has one or sets `reporting: false`.
 

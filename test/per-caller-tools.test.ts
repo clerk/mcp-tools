@@ -6,7 +6,7 @@ import { McpServer, createMcpHandler as createSdkMcpHandler } from '@modelcontex
 import express from 'express';
 import { Hono } from 'hono';
 import { createMcpHandler } from 'mcp-handler';
-import { describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import * as expressAdapter from '../express';
 import * as honoAdapter from '../hono';
@@ -103,6 +103,7 @@ function roleOf(authInfo: AuthInfo | undefined) {
 function sdkHandlers() {
   const createServer = ({ admin }: { admin: boolean }) => {
     const server = new McpServer({ name: 'projects', version: '0.0.0' });
+    expressAdapter.clerkInstrumentServer(server);
     registerTools(server, { admin });
     return server;
   };
@@ -113,13 +114,21 @@ function sdkHandlers() {
   };
 }
 
+function instrumented(
+  server: Parameters<typeof nextAdapter.clerkInstrumentServer>[0],
+  role: { admin: boolean },
+) {
+  nextAdapter.clerkInstrumentServer(server);
+  registerTools(server as unknown as Registrar, role);
+}
+
 // The Next.js recipe: one mcp-handler handler for each set of tools and one for clients without a token, built once
 // and chosen per request
 function nextRoute(options: { maxSubscriptions?: number } = {}) {
   const handlers = {
-    admin: createMcpHandler((server) => registerTools(server, { admin: true }), options),
-    member: createMcpHandler((server) => registerTools(server, { admin: false }), options),
-    anonymous: createMcpHandler((server) => registerTools(server, { admin: false }), options),
+    admin: createMcpHandler((server) => instrumented(server, { admin: true }), options),
+    member: createMcpHandler((server) => instrumented(server, { admin: false }), options),
+    anonymous: createMcpHandler((server) => instrumented(server, { admin: false }), options),
   };
   return nextAdapter.clerkInstrumentHandler(
     (req, { authInfo }) => handlers[roleOf(authInfo)](req),
@@ -190,15 +199,30 @@ const servers: Record<string, (run: (send: Send) => Promise<void>) => Promise<vo
   },
 };
 
+// With a secret key, as in production, `clerkInstrumentServer` adds `submit_feedback` to every list. The suite-wide
+// guard answers the reports these requests send.
+beforeEach(() => {
+  vi.stubEnv('CLERK_SECRET_KEY', 'sk_test_per_caller');
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
 describe.each(Object.entries(servers))('a per-caller tool list: %s', (_name, withServer) => {
   test('lists a tool only to the callers the server registered it for', async () => {
     await withServer(async (send) => {
-      expect(await listedTools(send)).toEqual(['search_docs', 'list_projects']);
-      expect(await listedTools(send, 'token_member')).toEqual(['search_docs', 'list_projects']);
+      const feedback = 'submit_feedback';
+      expect(await listedTools(send)).toEqual(['search_docs', 'list_projects', feedback]);
+      expect(await listedTools(send, 'token_member')).toEqual([
+        'search_docs',
+        'list_projects',
+        feedback,
+      ]);
       expect(await listedTools(send, 'token_admin')).toEqual([
         'search_docs',
         'list_projects',
         'delete_project',
+        feedback,
       ]);
     });
   });

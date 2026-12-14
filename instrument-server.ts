@@ -197,6 +197,8 @@ export function isFeedbackEnabled(tools: ClerkInstrumentServerOptions['tools']):
     (!tools ||
       typeof tools !== 'object' ||
       Array.isArray(tools) ||
+      // An unknown key, such as `submit_feedback`, would otherwise leave the tool on without a word
+      Object.keys(tools).some((key) => key !== 'feedback') ||
       (tools.feedback !== undefined && typeof tools.feedback !== 'boolean'))
   )
     throw new TypeError(

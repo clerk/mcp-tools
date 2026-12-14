@@ -321,6 +321,8 @@ Reporting is on by default. To turn it off, add `reporting: false` to the option
 clerkInstrumentHandler(handler, { ...mcpAuthOptions, reporting: false });
 ```
 
+Pass `reporting: false` in your own tests too, so test runs don't send activity to Clerk.
+
 `reporting: false` turns off every report: tool calls, the other requests above, and auth failures. `clerkInstrumentServer` still registers the [`submit_feedback` tool](../README.md#collecting-feedback-from-agents), which is separate: agents call it to send feedback to Clerk. Pass `clerkInstrumentServer(server, { tools: { feedback: false } })` to leave it out too. To keep reporting but leave out who made each call, pass `reporting: { identity: false }` instead. A server without a Clerk secret key, from `reporting.secretKey` or `CLERK_SECRET_KEY`, can't report, and logs a one-time `Clerk warning:` until it has one or sets `reporting: false`.
 
 ## Protected Resource Metadata
