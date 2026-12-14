@@ -1048,10 +1048,10 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/express', () => {
 
     await withListening(app, (baseUrl) => callTools(fetch, `${baseUrl}/mcp`));
 
-    // `streamableHttpHandler` also warns, once per process, that it is deprecated; `sdk1-deprecation.test.ts` covers it
+    // `mcpAuth` and `streamableHttpHandler` also warn, once per process, that they are deprecated; other tests cover those
     const warnings = warn.mock.calls
       .map(([message]) => message)
-      .filter((message) => !String(message).startsWith('Clerk warning: `streamableHttpHandler`'));
+      .filter((message) => !String(message).includes('is deprecated'));
     expect(warnings).toEqual([
       expect.stringMatching(
         /^Clerk warning: clerkInstrumentServer only sees tool calls that clerkInstrumentHandler authenticated/,
