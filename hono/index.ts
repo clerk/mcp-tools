@@ -547,7 +547,7 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
   );
   const { reporting: reportingOption, ...authOptions } = options;
   assertMcpAuthOptions('clerkInstrumentHandler', authOptions);
-  const reporting = resolveReporting('clerkInstrumentHandler', reportingOption, authOptions);
+  const reporting = resolveReporting('clerkInstrumentHandler', reportingOption);
   const authenticate = honoAuthenticator(
     'clerkInstrumentHandler',
     authOptions,

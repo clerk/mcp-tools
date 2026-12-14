@@ -26,9 +26,9 @@ import {
 export type ReportingOptions = {
   /**
    * Whether to send the Clerk user ID, OAuth client ID, access token ID, and organization ID of a token Clerk
-   * verified, as `toClerkAuthInfo` marks it. Defaults to `true`, except when `reporting` is left out and the handler
-   * verifies tokens with its own `clerkClient` or `verifyToken`: that client may belong to another Clerk instance than
-   * the secret key reports are sent with, so the IDs are sent only once you set `reporting`.
+   * verified, as `toClerkAuthInfo` marks it. Defaults to `true`. They are sent with the reporting secret key, so if
+   * tokens may be verified by another Clerk instance than that key's, such as with a `clerkClient` for another
+   * instance or `clerkMiddleware` choosing the instance per request, pass `false`.
    */
   identity?: boolean | undefined;
   /**
@@ -160,22 +160,11 @@ export function isReportingOn(value: unknown): boolean {
 
 /**
  * Checks `reporting` when the handler is created.
- * @param authOptions - The handler's auth options. With its own `clerkClient` or `verifyToken`, a token may come from
- * another instance than the secret key reports go to, so with `reporting` left out, `identity` defaults to `false`
- * and no user's IDs reach an instance that did not verify them. Setting `reporting` keeps `identity` on.
  * @returns The settings with defaults filled in, or `undefined` when reporting is off. It throws a `Clerk error:`
  * naming the first option that is not valid.
  */
-export function resolveReporting(
-  caller: string,
-  value: unknown,
-  authOptions: object = {},
-): ToolCallReporting | undefined {
+export function resolveReporting(caller: string, value: unknown): ToolCallReporting | undefined {
   if (!isReportingOn(value)) return undefined;
-  const ownVerifier = ['clerkClient', 'verifyToken'].some(
-    (key) => (authOptions as Record<string, unknown>)[key] !== undefined,
-  );
-  const defaultIdentity = value !== undefined || !ownVerifier;
   if (value === true || value === undefined) value = {};
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error(`Clerk error: ${caller} reporting must be true, false, or an options object`);
@@ -206,7 +195,7 @@ export function resolveReporting(
   }
   if (fetchImpl !== undefined && typeof fetchImpl !== 'function') fail('fetch must be a function');
   return {
-    identity: identity ?? defaultIdentity,
+    identity: identity ?? true,
     tools,
     serverName,
     secretKey,

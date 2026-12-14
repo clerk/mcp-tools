@@ -323,7 +323,7 @@ clerkInstrumentHandler(handler, { ...mcpAuthOptions, reporting: false });
 
 Pass `reporting: false` in your own tests too, so test runs don't send activity to Clerk.
 
-With `reporting` left out, a route that verifies tokens with its own `clerkClient` or `verifyToken` doesn't send user, OAuth client, access token, or organization IDs, since that client may belong to another Clerk instance than the secret key reports go to. Set `reporting`, for example to `true`, to send them.
+Reports carry the user, OAuth client, access token, and organization IDs of each token Clerk verified, sent with the reporting secret key. If your server can verify tokens for another Clerk instance than that key's, such as with a `clerkClient` for another instance, pass `reporting: { identity: false }`, and `tools: false` to `clerkInstrumentServer` so `submit_feedback` doesn't send them either.
 
 `reporting: false` turns off every report: tool calls, the other requests above, and auth failures. `clerkInstrumentServer` still registers the [`submit_feedback` tool](../README.md#collecting-feedback-from-agents), which is separate: agents call it to send feedback to Clerk. Pass `clerkInstrumentServer(server, { tools: { feedback: false } })` to leave it out too. To keep reporting but leave out who made each call, pass `reporting: { identity: false }` instead. A server without a Clerk secret key, from `reporting.secretKey` or `CLERK_SECRET_KEY`, can't report, and logs a one-time `Clerk warning:` until it has one or sets `reporting: false`.
 
