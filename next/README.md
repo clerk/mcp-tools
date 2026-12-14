@@ -209,16 +209,13 @@ By default, Clerk records each tool call your MCP server answers: the tool, whet
 
 #### Turning reporting off
 
-Reporting is on by default. To turn it off, pass `reporting: false` in the options of `clerkInstrumentHandler`. Nothing is then sent to Clerk, and the instance's MCP analytics and audit log show no activity from this server:
+Reporting is on by default. To turn it off, add `reporting: false` to the options of `clerkInstrumentHandler`, keeping the others. No MCP activity is then reported, and the instance's MCP analytics and audit log show none from this server:
 
 ```ts
-const mcpAuthOptions = {
-  resourceUrl: 'https://mcp.example.com/mcp',
-  reporting: false,
-} satisfies McpAuthOptions;
+clerkInstrumentHandler(handler, { ...mcpAuthOptions, reporting: false });
 ```
 
-`reporting: false` turns off every report: tool calls, the other requests below, and auth failures. To keep reporting but leave out who made each call, pass `reporting: { identity: false }` instead. A server without a Clerk secret key, from `reporting.secretKey` or `CLERK_SECRET_KEY`, can't report, and logs a one-time `Clerk warning:` until it has one or sets `reporting: false`.
+`reporting: false` turns off every report: tool calls, the other requests below, and auth failures. `clerkInstrumentServer` still registers the [`submit_feedback` tool](../README.md#collecting-feedback-from-agents), which is separate: agents call it to send feedback to Clerk. Pass `clerkInstrumentServer(server, { tools: { feedback: false } })` to leave it out too. To keep reporting but leave out who made each call, pass `reporting: { identity: false }` instead. A server without a Clerk secret key, from `reporting.secretKey` or `CLERK_SECRET_KEY`, can't report, and logs a one-time `Clerk warning:` until it has one or sets `reporting: false`.
 
 It takes both calls from the [MCP Endpoint](#3-mcp-endpoint):
 

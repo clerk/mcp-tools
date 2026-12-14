@@ -22,6 +22,7 @@ import {
   beginToolCallContext,
   flushAfterResponse,
   reportAuthFailure,
+  reportingSecretKey,
   resolveReporting,
   untilSmallBodyRead,
 } from '../tool-call-reporting';
@@ -211,7 +212,8 @@ export function fetchInstrumentHandler<Env, Ctx>(
     keys: ClerkEnv,
     answer: { failure: McpAuthFailure; status: number; authInfo: AuthInfo | undefined },
   ) => {
-    if (!reporting) return undefined;
+    if (!reporting || !reportingSecretKey(reportingCaller, reporting, reportingEnv(keys)))
+      return undefined;
     const { request, ctx } = fetchRequest;
     // `readJsonBody` takes its copy now, before the answer, so the request is untouched
     const body = readJsonBody(request, undefined, AUTH_FAILURE_BODY_LIMIT);

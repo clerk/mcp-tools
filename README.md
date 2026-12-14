@@ -206,6 +206,8 @@ In each framework, call `clerkInstrumentServer(server)` where each MCP server is
 
 `clerkInstrumentHandler(handler, options)` takes the same options object, authenticates each request the same way, and answers the same `401`, `403`, and `421` challenges. It takes the MCP handler first, so the route is one call instead of a middleware and a handler.
 
+Unlike the functions it replaces, it reports MCP activity to Clerk by default, from 1.2.0, and the `clerkInstrumentServer(server)` call below registers the [`submit_feedback` tool](#collecting-feedback-from-agents) when the server has a Clerk secret key. To keep neither, pass `reporting: false` and `clerkInstrumentServer(server, { tools: { feedback: false } })`, as described in [Turning reporting off](#turning-reporting-off).
+
 In Next.js, rename the call. The route handler and the options stay the same:
 
 ```diff
@@ -409,7 +411,8 @@ function roleOf(authInfo: AuthInfo | undefined) {
 app.all(
   '/mcp',
   clerkInstrumentHandler(
-    (request, { authInfo }) => handlers[roleOf(authInfo)].fetch(request, { authInfo }),
+    (request, { authInfo }) =>
+      handlers[roleOf(authInfo)].fetch(request, authInfo ? { authInfo } : {}),
     mcpAuthOptions,
   ),
 );
@@ -492,13 +495,10 @@ With `reporting` on, `clerkInstrumentHandler` also reports each request it answe
 
 ##### Turning reporting off
 
-Reporting is on by default. To turn it off, pass `reporting: false` in the options of `clerkInstrumentHandler`, or of `createClerkMcpWorker` on Cloudflare Workers. Nothing is then sent to Clerk, and your instance's MCP analytics and audit log show no activity from that server:
+Reporting is on by default. To turn it off, add `reporting: false` to the options of `clerkInstrumentHandler`, or of `createClerkMcpWorker` on Cloudflare Workers, keeping the others. No MCP activity is then reported to Clerk, and your instance's MCP analytics and audit log show no activity from that server:
 
 ```ts
-const mcpAuthOptions = {
-  resourceUrl: 'https://mcp.example.com/mcp',
-  reporting: false,
-} satisfies McpAuthOptions;
+clerkInstrumentHandler(handler, { ...mcpAuthOptions, reporting: false });
 ```
 
 - `reporting: false` turns off every report: tool calls, the `initialize`, list, resource read, and prompt get requests, and auth failures. `clerkInstrumentServer` still registers the [`submit_feedback` tool](#collecting-feedback-from-agents), which is separate: pass `clerkInstrumentServer(server, { tools: { feedback: false } })` to leave it out too.

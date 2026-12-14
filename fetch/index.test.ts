@@ -59,20 +59,10 @@ function recordingHandler() {
   );
 }
 
-const networkFetch = globalThis.fetch;
-
 beforeEach(() => {
   // The fetch entry never reads `process.env`: these keys would let a fallback pass
   vi.stubEnv('CLERK_SECRET_KEY', '');
   vi.stubEnv('CLERK_PUBLISHABLE_KEY', '');
-  // Reporting is on by default, and `workerEnv` has a secret key, so the reports a test makes are answered here rather
-  // than sent to the Backend API. A test that checks them passes its own `reporting.fetch`.
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-    const url = input instanceof Request ? input.url : String(input);
-    return new URL(url).hostname === 'api.clerk.com'
-      ? new Response(null, { status: 202 })
-      : networkFetch(input, init);
-  });
 });
 
 afterEach(() => {

@@ -824,20 +824,33 @@ type Reporter = {
 
 const reporters = new Map<typeof fetch | undefined, Map<string, Reporter>>();
 
+/**
+ * The secret key reports are sent with, from `reporting.secretKey` or else the environment. Without one, logs a
+ * one-time warning, since reporting is on by default, and returns `undefined`. Adapters check it before reading a
+ * refused request's body, so a server that can't report never waits for one.
+ */
+export function reportingSecretKey(
+  caller: string,
+  reporting: ToolCallReporting,
+  env: { secretKey: string | undefined },
+): string | undefined {
+  const secretKey = reporting.secretKey ?? env.secretKey;
+  if (secretKey?.trim()) return secretKey;
+  warnOnce(
+    'secret-key',
+    `Clerk warning: ${caller} needs the CLERK_SECRET_KEY environment variable or reporting.secretKey to report MCP activity, so nothing is reported. ${TURN_OFF_HINT}`,
+  );
+  return undefined;
+}
+
 function reporterFor(
   caller: string,
   reporting: ToolCallReporting,
   env: { secretKey: string | undefined; apiUrl: string | undefined },
 ): Reporter | undefined {
-  const secretKey = reporting.secretKey ?? env.secretKey;
+  const secretKey = reportingSecretKey(caller, reporting, env);
+  if (!secretKey) return undefined;
   const apiUrl = reporting.apiUrl ?? (env.apiUrl || undefined);
-  if (!secretKey?.trim()) {
-    warnOnce(
-      'secret-key',
-      `Clerk warning: ${caller} needs the CLERK_SECRET_KEY environment variable or reporting.secretKey to report MCP activity, so nothing is reported. ${TURN_OFF_HINT}`,
-    );
-    return undefined;
-  }
   const byKey = reporters.get(reporting.fetch) ?? new Map<string, Reporter>();
   reporters.set(reporting.fetch, byKey);
   const cacheKey = JSON.stringify([secretKey, apiUrl ?? null]);

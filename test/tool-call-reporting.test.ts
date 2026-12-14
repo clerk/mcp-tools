@@ -2526,7 +2526,15 @@ describe('client IDs in reports', () => {
 });
 
 describe('reporting options', () => {
-  test('reports with reporting left out, and not with reporting: false', async () => {
+  // Each app gets a secret key, so `reporting: false` is what keeps it quiet
+  test.each<[string, (options: { reporting?: false }) => ReturnType<typeof honoApp>]>([
+    [
+      'the fetch entry',
+      (options) => workerApp(sdkV2Handler(), options, { CLERK_SECRET_KEY: SECRET_KEY }),
+    ],
+    ['hono', (options) => honoApp(sdkV2Handler(), options)],
+  ])('%s reports with reporting left out, and not with reporting: false', async (_, app) => {
+    vi.stubEnv('CLERK_SECRET_KEY', SECRET_KEY);
     const reports = vi
       .spyOn(globalThis, 'fetch')
       .mockImplementation(async () => new Response(null, { status: 202 }));
@@ -2535,12 +2543,12 @@ describe('reporting options', () => {
         String(input instanceof Request ? input.url : input).endsWith('/v1/mcp_events'),
       ).length;
 
-    const off = workerApp(sdkV2Handler(), { reporting: false }, { CLERK_SECRET_KEY: SECRET_KEY });
+    const off = app({ reporting: false });
     await callTools(off.fetch);
     await off.settled();
     expect(sent()).toBe(0);
 
-    const byDefault = workerApp(sdkV2Handler(), {}, { CLERK_SECRET_KEY: SECRET_KEY });
+    const byDefault = app({});
     await callTools(byDefault.fetch);
     await byDefault.settled();
     expect(sent()).toBeGreaterThan(0);
@@ -3672,6 +3680,39 @@ const workersAuthFailureApps: [
       ),
   ],
 ];
+
+// Reporting is on by default, so a server without a secret key must not hold its challenge for a body it can't report
+test.each([
+  [
+    'hono',
+    () =>
+      honoApp(sdkV2Handler(), {
+        clerkClient: rejectingClerkClient,
+      } as Partial<honoAdapter.McpAuthOptions>),
+  ],
+  ['the fetch entry', () => workerApp(sdkV2Handler(), { clerkClient: rejectingClerkClient })],
+])(
+  'clerkInstrumentHandler on %s answers without waiting for the body when it has no secret key',
+  async (_, app) => {
+    vi.stubEnv('CLERK_SECRET_KEY', '');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const body = new ReadableStream<Uint8Array>();
+    const init = authFailureInit(`Bearer ${REJECTED_TOKEN}`);
+    const headers = new Headers(init.headers);
+    headers.set('content-length', '2');
+
+    const startedAt = Date.now();
+    const response = await app().fetch(RESOURCE_URL, {
+      ...init,
+      headers,
+      body,
+      duplex: 'half',
+    } as RequestInit);
+
+    expect(response.status).toBe(401);
+    expect(Date.now() - startedAt).toBeLessThan(250);
+  },
+);
 
 describe.each(workersAuthFailureApps)(
   'auth failure reports from %s, as Cloudflare Workers runs it',

@@ -35,6 +35,7 @@ import {
   flushAfterResponse,
   reportAuthFailure,
   reportingKey,
+  reportingSecretKey,
   resolveReporting,
   untilSmallBodyRead,
   withoutReporting,
@@ -553,6 +554,14 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
     reporting &&
       ((c, answer) => {
         const keys = env<ClerkEnv>(c);
+        // Without a key nothing can be reported, so the answer doesn't wait for the body
+        if (
+          !reportingSecretKey('clerkInstrumentHandler', reporting, {
+            secretKey: keys.CLERK_SECRET_KEY,
+          })
+        ) {
+          return undefined;
+        }
         // `readJsonBody` takes its copy now, before the answer, so the request is untouched
         const body = c.req.raw.bodyUsed
           ? requestWithBody(c).then((request) =>
