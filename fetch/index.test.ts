@@ -795,7 +795,10 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
   test('serves a Worker whose CLERK_SECRET_KEY binding is not a string, warning that it cannot report', async () => {
     vi.stubEnv('CLERK_SECRET_KEY', '');
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const worker = createClerkMcpWorker({
+    // The no-key warnings are logged once per module, so a fresh module logs them whatever ran before
+    vi.resetModules();
+    const fresh = await import('./index');
+    const worker = fresh.createClerkMcpWorker({
       resourceUrl,
       server: greetingServer,
       verifyToken: (token) => ({
@@ -817,7 +820,9 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
     const message = await rpcMessage(res);
     expect(message.error).toBeUndefined();
     expect(message.result.tools.map((tool: { name: string }) => tool.name)).toEqual(['whoami']);
-    expect(warn.mock.calls.flat().join('\n')).toContain('no CLERK_SECRET_KEY binding');
+    const warnings = warn.mock.calls.flat().join('\n');
+    expect(warnings).toContain('no CLERK_SECRET_KEY secret with a string value');
+    expect(warnings).toContain('needs the CLERK_SECRET_KEY environment variable');
     vi.unstubAllEnvs();
   });
 

@@ -2984,6 +2984,7 @@ async function sendToAdapter(
     // The keys a test sets with `vi.stubEnv` arrive on the Worker env, where a Worker has them
     const worker = workerApp(sdkV2Handler(), handlerOptions as Partial<fetchEntry.McpAuthOptions>, {
       CLERK_PUBLISHABLE_KEY: process.env.CLERK_PUBLISHABLE_KEY,
+      CLERK_SECRET_KEY: process.env.CLERK_SECRET_KEY,
     });
     const answer = await read(await worker.fetch(url, init));
     await worker.settled();
@@ -3258,17 +3259,26 @@ describe.each<AuthFailureAdapter>(['hono', 'express', 'next', 'fetch'])(
     test('are not sent when reporting is off', async () => {
       vi.stubEnv('CLERK_SECRET_KEY', SECRET_KEY);
       const fetchSpy = vi.spyOn(globalThis, 'fetch');
-      const answer = await sendToAdapter(
+      // Counted by event, since an adapter can send both failures in one batch
+      const uploads = () =>
+        fetchSpy.mock.calls
+          .filter(([input]) =>
+            (input instanceof Request ? input.url : String(input)).includes('/v1/mcp_events'),
+          )
+          .flatMap(([, init]) => (JSON.parse(String(init?.body)) as ReportBody).events).length;
+      const off = await sendToAdapter(
         adapter,
         { reporting: false },
         RESOURCE_URL,
         authFailureInit(undefined),
       );
+      // The same failure with reporting left out is reported, so the fixture can report it
+      const on = await sendToAdapter(adapter, {}, RESOURCE_URL, authFailureInit(undefined));
 
-      expect(answer.status).toBe(401);
-      expect(
-        fetchSpy.mock.calls.filter(([input]) => String(input).includes('/v1/mcp_events')),
-      ).toEqual([]);
+      expect([off.status, on.status]).toEqual([401, 401]);
+      await vi.waitFor(() => expect(uploads()).toBeGreaterThan(0), { timeout: 3000 });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(uploads()).toBe(1);
     });
 
     test('leave out a method or tool name they cannot read, or that the Backend API would refuse', async () => {

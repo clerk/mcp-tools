@@ -247,7 +247,7 @@ function registerFeedback(server: object, { secretKey, apiUrl }: ClerkInstrument
       warnedNoFeedbackKey = true;
       console.warn(
         workerFeedbackEnv.has(server)
-          ? 'Clerk warning: createClerkMcpWorker did not register the submit_feedback tool because the Worker has no CLERK_SECRET_KEY binding. Add the binding, or pass tools: false to createClerkMcpWorker to turn the tool off'
+          ? 'Clerk warning: createClerkMcpWorker did not register the submit_feedback tool because the Worker has no CLERK_SECRET_KEY secret with a string value. Set the Secret Key as a Worker secret, such as with `wrangler secret put CLERK_SECRET_KEY`, or pass tools: false to createClerkMcpWorker to turn the tool off'
           : 'Clerk warning: clerkInstrumentServer did not register the submit_feedback tool because no secret key was found. Set CLERK_SECRET_KEY, pass { secretKey }, or pass { tools: { feedback: false } } to turn the tool off',
       );
     }

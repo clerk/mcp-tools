@@ -466,7 +466,7 @@ Don't create the handler inside the route handler. MCP SDK 2.x counts the `subsc
 
 #### Reporting MCP activity to Clerk
 
-By default, `clerkInstrumentHandler` has Clerk record each tool call your MCP server answers, for your instance's MCP analytics and audit log: the tool, the server, whether it succeeded and its error code, how long it took and how much of that the tool's handler ran, and when, with the Clerk user, OAuth client, and access token of a token Clerk verified. Tool arguments and results, and the client's IP address, `User-Agent`, and MCP session ID, are never sent. Reporting is on unless you pass `reporting: false`: see [Turning reporting off](#turning-reporting-off).
+By default, `clerkInstrumentHandler` has Clerk record each tool call your MCP server answers, for your instance's MCP analytics and audit log: the tool, the server, whether it succeeded and its error code, how long it took and how much of that the tool's handler ran, and when, with the Clerk user, OAuth client, and access token ID of a token Clerk verified. Tool arguments and results, and the client's IP address, `User-Agent`, and MCP session ID, are never sent. Reporting is on unless you pass `reporting: false`: see [Turning reporting off](#turning-reporting-off).
 
 ```ts
 const mcpAuthOptions = {
