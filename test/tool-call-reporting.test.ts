@@ -796,7 +796,7 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/hono', () => {
   test('reports nothing when reporting is off', async () => {
     const sink = reportSink();
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
-    const app = honoApp(sdkV2Handler());
+    const app = honoApp(sdkV2Handler(), { reporting: false });
 
     await callTools(app.fetch);
     await app.settled();
@@ -806,14 +806,22 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/hono', () => {
   });
 
   test('warns once when the server was not passed to clerkInstrumentServer', async () => {
+    // Fresh modules, since reporting is on by default and other tests may have logged this once-per-process warning
+    vi.resetModules();
+    const freshHono = await import('../hono');
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const sink = reportSink();
-    const app = honoApp(sdkV2Handler(false), {
-      reporting: { fetch: sink.fetch, secretKey: SECRET_KEY },
-    });
+    const app = new Hono();
+    app.all(
+      '/mcp',
+      freshHono.clerkInstrumentHandler(sdkV2Handler(false), {
+        resourceUrl: RESOURCE_URL,
+        clerkClient,
+        reporting: { fetch: sink.fetch, secretKey: SECRET_KEY },
+      } as honoAdapter.McpAuthOptions),
+    );
 
-    await callTools(app.fetch);
-    await app.settled();
+    await callTools((input, init) => Promise.resolve(app.fetch(new Request(input, init))));
 
     expect(sink.fetch).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledTimes(1);
@@ -1077,9 +1085,12 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/next', () => {
 
   test('warns once and serves the request when no secret key is set', async () => {
     vi.stubEnv('CLERK_SECRET_KEY', '');
+    // Fresh modules, since reporting is on by default and other tests may have logged this once-per-process warning
+    vi.resetModules();
+    const freshNext = await import('../next');
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const sink = reportSink();
-    const route = nextAdapter.clerkInstrumentHandler(sdkV2Handler(), {
+    const route = freshNext.clerkInstrumentHandler(sdkV2Handler(), {
       resourceUrl: RESOURCE_URL,
       clerkClient,
       reporting: { fetch: sink.fetch },
@@ -1090,7 +1101,7 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/next', () => {
 
     expect(sink.fetch).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith(
-      'Clerk warning: clerkInstrumentHandler needs the CLERK_SECRET_KEY environment variable or reporting.secretKey to report MCP activity, so nothing is reported',
+      'Clerk warning: clerkInstrumentHandler needs the CLERK_SECRET_KEY environment variable or reporting.secretKey to report MCP activity, so nothing is reported. Set reporting: false to turn reporting off',
     );
   });
 
@@ -1140,7 +1151,11 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/fetch', () => {
 
   test('reports nothing when reporting is off', async () => {
     const sink = reportSink();
-    const worker = workerApp(sdkV2Handler(), {}, { CLERK_SECRET_KEY: SECRET_KEY });
+    const worker = workerApp(
+      sdkV2Handler(),
+      { reporting: false },
+      { CLERK_SECRET_KEY: SECRET_KEY },
+    );
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
 
     await callTools(worker.fetch);
@@ -1322,6 +1337,7 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
         resourceUrl: RESOURCE_URL,
         clerkClient,
         server: createServer,
+        reporting: false,
       }),
     );
 
@@ -2510,17 +2526,39 @@ describe('client IDs in reports', () => {
 });
 
 describe('reporting options', () => {
-  test('defaults every field on', () => {
-    expect(resolveReporting('clerkInstrumentHandler', true)).toEqual({
+  test('reports with reporting left out, and not with reporting: false', async () => {
+    const reports = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => new Response(null, { status: 202 }));
+    const sent = () =>
+      reports.mock.calls.filter(([input]) =>
+        String(input instanceof Request ? input.url : input).endsWith('/v1/mcp_events'),
+      ).length;
+
+    const off = workerApp(sdkV2Handler(), { reporting: false }, { CLERK_SECRET_KEY: SECRET_KEY });
+    await callTools(off.fetch);
+    await off.settled();
+    expect(sent()).toBe(0);
+
+    const byDefault = workerApp(sdkV2Handler(), {}, { CLERK_SECRET_KEY: SECRET_KEY });
+    await callTools(byDefault.fetch);
+    await byDefault.settled();
+    expect(sent()).toBeGreaterThan(0);
+  });
+
+  test('is on by default, with every field on, and off only with false', () => {
+    const defaults = {
       identity: true,
       tools: undefined,
       serverName: undefined,
       secretKey: undefined,
       apiUrl: undefined,
       fetch: undefined,
-    });
+    };
+    expect(resolveReporting('clerkInstrumentHandler', undefined)).toEqual(defaults);
+    expect(resolveReporting('clerkInstrumentHandler', true)).toEqual(defaults);
+    expect(resolveReporting('clerkInstrumentHandler', {})).toEqual(defaults);
     expect(resolveReporting('clerkInstrumentHandler', false)).toBeUndefined();
-    expect(resolveReporting('clerkInstrumentHandler', undefined)).toBeUndefined();
   });
 
   test.each([
@@ -2713,10 +2751,13 @@ describe('tool call reports', () => {
 
   test.each([
     [401, '. Check the secret key'],
-    [403, '. MCP analytics may not be enabled for this instance'],
+    [
+      403,
+      '. MCP analytics may not be enabled for this instance. Set reporting: false to turn reporting off',
+    ],
     [
       404,
-      '. The MCP events endpoint may be unavailable, or MCP analytics may not be enabled for this instance',
+      '. The MCP events endpoint may be unavailable, or MCP analytics may not be enabled for this instance. Set reporting: false to turn reporting off',
     ],
     [413, ''],
     [429, ''],

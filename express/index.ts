@@ -40,6 +40,7 @@ import {
   serverCardResponder,
 } from '../discovery-response';
 import { type ClerkOAuthClient, type McpAuthFailure, metadataCorsHeaders } from '../server';
+import { warnMcpAuthDeprecated } from '../auth-deprecation';
 import { warnStreamableHttpHandlerDeprecated } from '../streamable-http-deprecation';
 
 declare global {
@@ -62,7 +63,7 @@ export type { AICatalogHandlerOptions, ServerCardHandlerOptions };
  * Options for `clerkInstrumentHandler`. Without `verifyToken`, Clerk verifies each token, `resourceUrl` is required as
  * its audience, and `clerkClient` defaults to `clerkClient` from `@clerk/express`. With `verifyToken`, that function
  * verifies each token with the Express request, `resourceUrl` is optional, and `clerkClient` is not allowed.
- * `reporting` turns on MCP activity reporting. The deprecated `mcpAuth` takes the same options without it.
+ * MCP activity reporting is on unless `reporting` is `false`. The deprecated `mcpAuth` takes the same options without it.
  */
 export type McpAuthOptions = MiddlewareAuthOptions<express.Request> & ReportingOption;
 
@@ -142,9 +143,14 @@ interface NodeStreamableHttpTransport {
  *   streamableHttpHandler(createServer, StreamableHTTPServerTransport),
  * );
  * ```
- * @deprecated Use `clerkInstrumentHandler(handler, options)`, which authenticates the same way and can report tool calls
+ * @deprecated Use `clerkInstrumentHandler(handler, options)`, which takes the same options, authenticates each request
+ * the same way, and reports MCP activity to Clerk unless you pass `reporting: false`. Replace `mcpAuth(options)` and
+ * the MCP handler after it with `clerkInstrumentHandler(handler, options)`, where `handler` is the handler
+ * `createMcpHandler` from `@modelcontextprotocol/server` returns. `mcpAuth` will be removed in `@clerk/mcp-tools` 2.0.
+ * See https://github.com/clerk/mcp-tools#migrating-to-clerkinstrumenthandler
  */
 export function mcpAuth(options: MiddlewareAuthOptions<express.Request>) {
+  warnMcpAuthDeprecated();
   options = withoutReporting('mcpAuth', options);
   assertMiddlewareAuthOptions(options);
   const authenticate = expressAuthenticator('mcpAuth', options);
@@ -589,7 +595,7 @@ type NodeMcpHandler = (
  * to an origin no `resourceUrl` lists with a 421, recording the reason on `res.locals.mcpAuthFailure`. A request it
  * lets through reaches `handler` with its auth info on `req.auth`, where MCP SDK transports read it.
  *
- * With `reporting`, it reports to Clerk the tool calls of each server passed to `clerkInstrumentServer`, and each 401,
+ * Unless `reporting` is `false`, it reports to Clerk the tool calls of each server passed to `clerkInstrumentServer`, and each 401,
  * 403 or 421 it answers. Reports are sent in batches as each response ends, about a second after a call, or once 100
  * are waiting, with the `CLERK_SECRET_KEY` the app's environment has.
  * @param handler - The handler `createMcpHandler` from `@modelcontextprotocol/server` returns, which needs
@@ -618,7 +624,6 @@ type NodeMcpHandler = (
  *   clerkInstrumentHandler(mcp, {
  *     resourceUrl: 'https://mcp.example.com/mcp',
  *     requiredScopes: ['profile', 'email'],
- *     reporting: true,
  *   }),
  * );
  * ```

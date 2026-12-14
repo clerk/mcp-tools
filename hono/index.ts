@@ -41,6 +41,7 @@ import {
 } from '../tool-call-reporting';
 import { withResponseTraceparent } from '../response-traceparent';
 import { type McpAuthError, type McpAuthFailure, metadataCorsHeaders } from '../server';
+import { warnMcpAuthDeprecated } from '../auth-deprecation';
 import { warnStreamableHttpHandlerDeprecated } from '../streamable-http-deprecation';
 
 declare module 'hono' {
@@ -66,7 +67,7 @@ export type { AICatalogHandlerOptions, ServerCardHandlerOptions };
  * Options for `clerkInstrumentHandler`. Without `verifyToken`, Clerk verifies each token, `resourceUrl` is required as
  * its audience, and `clerkClient` defaults to one built from `CLERK_SECRET_KEY` and `CLERK_PUBLISHABLE_KEY` in the
  * app's environment. With `verifyToken`, that function verifies each token with the Hono context, `resourceUrl` is
- * optional, and `clerkClient` is not allowed. `reporting` turns on MCP activity reporting. The deprecated `mcpAuth`
+ * optional, and `clerkClient` is not allowed. MCP activity reporting is on unless `reporting` is `false`. The deprecated `mcpAuth`
  * takes the same options without it.
  */
 export type McpAuthOptions = MiddlewareAuthOptions<Context> & ReportingOption;
@@ -305,9 +306,14 @@ function withJsonResponse(error: McpAuthError): McpAuthError & { getResponse(): 
  *   streamableHttpHandler(createServer, WebStandardStreamableHTTPServerTransport),
  * );
  * ```
- * @deprecated Use `clerkInstrumentHandler(handler, options)`, which authenticates the same way and can report tool calls
+ * @deprecated Use `clerkInstrumentHandler(handler, options)`, which takes the same options, authenticates each request
+ * the same way, and reports MCP activity to Clerk unless you pass `reporting: false`. Replace `mcpAuth(options)` and
+ * the MCP handler after it with `clerkInstrumentHandler(handler, options)`, where `handler` is the handler
+ * `createMcpHandler` from `@modelcontextprotocol/server` returns. `mcpAuth` will be removed in `@clerk/mcp-tools` 2.0.
+ * See https://github.com/clerk/mcp-tools#migrating-to-clerkinstrumenthandler
  */
 export function mcpAuth(options: MiddlewareAuthOptions<Context>): MiddlewareHandler {
+  warnMcpAuthDeprecated();
   options = withoutReporting('mcpAuth', options);
   assertMiddlewareAuthOptions(options);
   const authenticate = honoAuthenticator('mcpAuth', options);
@@ -492,7 +498,7 @@ export function streamableHttpHandler<
  * to an origin no `resourceUrl` lists with a 421, recording the reason in the `mcpAuthFailure` context variable. A
  * request it lets through reaches `handler` with its auth info, which is also the `mcpAuth` context variable.
  *
- * With `reporting`, it reports to Clerk the tool calls of each server passed to `clerkInstrumentServer`, and each 401,
+ * Unless `reporting` is `false`, it reports to Clerk the tool calls of each server passed to `clerkInstrumentServer`, and each 401,
  * 403 or 421 it answers, with the `CLERK_SECRET_KEY` the app's environment has. On Cloudflare Workers the reports are
  * sent with `waitUntil` once the response is over; elsewhere they are sent in batches, about a second after a call or
  * once 100 are waiting.
@@ -520,7 +526,6 @@ export function streamableHttpHandler<
  *   clerkInstrumentHandler(mcp, {
  *     resourceUrl: 'https://mcp.example.com/mcp',
  *     requiredScopes: ['profile', 'email'],
- *     reporting: true,
  *   }),
  * );
  * export default app;

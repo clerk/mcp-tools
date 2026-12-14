@@ -80,8 +80,8 @@ type McpAuthFailureOption = {
  * `CLERK_SECRET_KEY` and `CLERK_PUBLISHABLE_KEY` in the Worker `env` passed to `fetch`, with `CLERK_API_URL`,
  * `CLERK_API_VERSION`, and `CLERK_JWT_KEY` when they are set, kept for each set of those settings. `process.env` is
  * never read. With `verifyToken`, that function verifies each token with the `McpFetchRequest`, `resourceUrl` is
- * optional, and `clerkClient` is not allowed. `onAuthFailure` is available either way, and `reporting` turns on MCP
- * activity reporting.
+ * optional, and `clerkClient` is not allowed. `onAuthFailure` is available either way, and MCP activity reporting is on
+ * unless `reporting` is `false`.
  */
 export type McpAuthOptions<Env = ClerkEnv, Ctx = WorkerExecutionContext> = McpAuthFailureOption &
   MiddlewareAuthOptions<McpFetchRequest<Env, Ctx>> &
@@ -107,7 +107,7 @@ const clerkInstrumentHandlerCallForm =
  * query, such as the bare well-known root, goes through the auth check to the handler. Without `resourceUrl`, any
  * path below the well-known prefix gets the metadata for the resource it describes.
  *
- * With `reporting`, it reports to Clerk the tool calls of each server passed to `clerkInstrumentServer`, and each 401,
+ * Unless `reporting` is `false`, it reports to Clerk the tool calls of each server passed to `clerkInstrumentServer`, and each 401,
  * 403 or 421 from the auth check, with `reporting.secretKey` or else the `CLERK_SECRET_KEY` of the Worker `env`. The
  * reports are sent with `ctx.waitUntil` once the response is over. The metadata route's 421 for an unlisted origin is
  * neither reported nor passed to `onAuthFailure`.
@@ -138,7 +138,6 @@ const clerkInstrumentHandlerCallForm =
  * const authedHandler = clerkInstrumentHandler(mcp, {
  *   resourceUrl: 'https://mcp.example.com/mcp',
  *   requiredScopes: ['profile', 'email'],
- *   reporting: true,
  * });
  *
  * export default {

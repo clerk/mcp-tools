@@ -84,8 +84,10 @@ function fetchAuth(
           (request, { authInfo }) => handler(request, authInfo),
           options as fetchEntry.McpAuthOptions,
         )
-      : // The mocked SDK handler answers with what it saw, so `handler` is not called
+      : // The mocked SDK handler answers with what it saw, so `handler` is not called. Its server is a stub that
+        // reporting, on by default, could not instrument, and these rules are about auth.
         fetchEntry.createClerkMcpWorker({
+          reporting: false,
           ...(options as fetchEntry.McpAuthOptions),
           server: () => ({}) as never,
         }).fetch;
@@ -1526,23 +1528,25 @@ const freshAuthEntryPoints: [AuthEntry, () => Promise<(options: object) => unkno
   [
     'express',
     async () => {
-      const { mcpAuth } = await import('./express');
-      return (options) => mcpAuth(options as expressAdapter.McpAuthOptions);
+      const { clerkInstrumentHandler } = await import('./express');
+      return (options) =>
+        clerkInstrumentHandler(() => undefined, options as expressAdapter.McpAuthOptions);
     },
   ],
   [
     'hono',
     async () => {
-      const { mcpAuth } = await import('./hono');
-      return (options) => mcpAuth(options as honoAdapter.McpAuthOptions);
+      const { clerkInstrumentHandler } = await import('./hono');
+      return (options) =>
+        clerkInstrumentHandler(() => new Response(), options as honoAdapter.McpAuthOptions);
     },
   ],
   [
     'next',
     async () => {
-      const { withClerkMcpAuth } = await import('./next');
+      const { clerkInstrumentHandler } = await import('./next');
       return (options) =>
-        withClerkMcpAuth(async () => new Response(), options as nextAdapter.McpAuthOptions);
+        clerkInstrumentHandler(async () => new Response(), options as nextAdapter.McpAuthOptions);
     },
   ],
   [

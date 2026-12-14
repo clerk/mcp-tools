@@ -1,13 +1,8 @@
 // End to end: a tool list that differs per caller, written by the server author as the README describes it, on each
-// adapter and on MCP SDK 1.x and 2.x. The server factory closes over the request's auth info and registers a tool only
-// for the callers who may have it.
-import { McpServer as McpServerV1 } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { WebStandardStreamableHTTPServerTransport as WebTransportV1 } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
-import {
-  McpServer as McpServerV2,
-  WebStandardStreamableHTTPServerTransport as WebTransportV2,
-} from '@modelcontextprotocol/server';
+// adapter. One handler for each set of tools is built once, and `clerkInstrumentHandler` serves each request with the
+// one for its caller's auth info, so a tool is registered only for the callers who may have it.
+import { toNodeHandler } from '@modelcontextprotocol/node';
+import { McpServer, createMcpHandler as createSdkMcpHandler } from '@modelcontextprotocol/server';
 import express from 'express';
 import { Hono } from 'hono';
 import { createMcpHandler } from 'mcp-handler';
@@ -99,37 +94,59 @@ const callDeleteProject = (send: Send, token?: string) =>
     token,
   );
 
-// The Next.js recipe: one handler for each set of tools and one for clients without a token, built once and chosen
-// per request
+function roleOf(authInfo: AuthInfo | undefined) {
+  if (!authInfo) return 'anonymous';
+  return isAdmin(authInfo) ? 'admin' : 'member';
+}
+
+// The Express and Hono recipe: one MCP SDK 2.x handler for each set of tools and one for clients without a token
+function sdkHandlers() {
+  const createServer = ({ admin }: { admin: boolean }) => {
+    const server = new McpServer({ name: 'projects', version: '0.0.0' });
+    registerTools(server, { admin });
+    return server;
+  };
+  return {
+    admin: createSdkMcpHandler(() => createServer({ admin: true })),
+    member: createSdkMcpHandler(() => createServer({ admin: false })),
+    anonymous: createSdkMcpHandler(() => createServer({ admin: false })),
+  };
+}
+
+// The Next.js recipe: one mcp-handler handler for each set of tools and one for clients without a token, built once
+// and chosen per request
 function nextRoute(options: { maxSubscriptions?: number } = {}) {
   const handlers = {
     admin: createMcpHandler((server) => registerTools(server, { admin: true }), options),
     member: createMcpHandler((server) => registerTools(server, { admin: false }), options),
     anonymous: createMcpHandler((server) => registerTools(server, { admin: false }), options),
   };
-  function handlerFor(authInfo: AuthInfo | undefined) {
-    if (!authInfo) return handlers.anonymous;
-    return isAdmin(authInfo) ? handlers.admin : handlers.member;
-  }
-  return nextAdapter.withClerkMcpAuth(
-    (req) => handlerFor((req as Request & { auth?: AuthInfo }).auth)(req),
+  return nextAdapter.clerkInstrumentHandler(
+    (req, { authInfo }) => handlers[roleOf(authInfo)](req),
     authOptions(`${ORIGIN}/mcp`),
   );
 }
 
 const servers: Record<string, (run: (send: Send) => Promise<void>) => Promise<void>> = {
-  'express on MCP SDK 1.x': async (run) => {
+  'express on MCP SDK 2.x': async (run) => {
+    const handlers = sdkHandlers();
+    const nodeHandlers = {
+      admin: toNodeHandler(handlers.admin),
+      member: toNodeHandler(handlers.member),
+      anonymous: toNodeHandler(handlers.anonymous),
+    };
     const app = express();
     app.use(express.json());
     await withListening(app, async (base) => {
-      app.all('/mcp', expressAdapter.mcpAuth(authOptions(`${base}/mcp`)), (req, res) =>
-        expressAdapter.streamableHttpHandler(() => {
-          const server = new McpServerV1({ name: 'projects', version: '0.0.0' });
-          registerTools(server, {
-            admin: isAdmin((req as express.Request & { auth?: AuthInfo }).auth),
-          });
-          return server;
-        }, StreamableHTTPServerTransport)(req, res),
+      app.all(
+        '/mcp',
+        expressAdapter.clerkInstrumentHandler(
+          (req, res) => {
+            const authInfo = (req as express.Request & { auth?: AuthInfo }).auth;
+            return nodeHandlers[roleOf(authInfo)](req, res, req.body);
+          },
+          authOptions(`${base}/mcp`),
+        ),
       );
       await run((message, token) =>
         fetch(`${base}/mcp`, {
@@ -141,31 +158,15 @@ const servers: Record<string, (run: (send: Send) => Promise<void>) => Promise<vo
       );
     });
   },
-  'hono on MCP SDK 1.x': async (run) => {
-    const app = new Hono();
-    app.all('/mcp', honoAdapter.mcpAuth(authOptions(`${ORIGIN}/mcp`)), (c) =>
-      honoAdapter.streamableHttpHandler(() => {
-        const server = new McpServerV1({ name: 'projects', version: '0.0.0' });
-        registerTools(server, { admin: isAdmin(c.get('mcpAuth')) });
-        return server;
-      }, WebTransportV1)(c),
-    );
-    await run(async (message, token) =>
-      app.request(`${ORIGIN}/mcp`, {
-        method: 'POST',
-        headers: headers(token),
-        body: JSON.stringify(message),
-      }),
-    );
-  },
   'hono on MCP SDK 2.x': async (run) => {
+    const handlers = sdkHandlers();
     const app = new Hono();
-    app.all('/mcp', honoAdapter.mcpAuth(authOptions(`${ORIGIN}/mcp`)), (c) =>
-      honoAdapter.streamableHttpHandler(() => {
-        const server = new McpServerV2({ name: 'projects', version: '0.0.0' });
-        registerTools(server, { admin: isAdmin(c.get('mcpAuth')) });
-        return server;
-      }, WebTransportV2)(c),
+    app.all(
+      '/mcp',
+      honoAdapter.clerkInstrumentHandler(
+        (request, { authInfo }) => handlers[roleOf(authInfo)].fetch(request, { authInfo }),
+        authOptions(`${ORIGIN}/mcp`),
+      ),
     );
     await run(async (message, token) =>
       app.request(`${ORIGIN}/mcp`, {
@@ -189,7 +190,7 @@ const servers: Record<string, (run: (send: Send) => Promise<void>) => Promise<vo
   },
 };
 
-describe.each(Object.entries(servers))('a per-caller tool list: %s', (name, withServer) => {
+describe.each(Object.entries(servers))('a per-caller tool list: %s', (_name, withServer) => {
   test('lists a tool only to the callers the server registered it for', async () => {
     await withServer(async (send) => {
       expect(await listedTools(send)).toEqual(['search_docs', 'list_projects']);
@@ -215,9 +216,8 @@ describe.each(Object.entries(servers))('a per-caller tool list: %s', (name, with
       expect(message.error?.message ?? message.result?.content?.[0]?.text).toContain(
         'Tool delete_project not found',
       );
-      // MCP SDK 2.x answers with a JSON-RPC error, and 1.x with an error result
-      if (name.endsWith('2.x')) expect(message.error?.code).toBe(-32602);
-      else expect(message.result?.isError).toBe(true);
+      // MCP SDK 2.x answers with a JSON-RPC error
+      expect(message.error?.code).toBe(-32602);
 
       const allowed = await callDeleteProject(send, 'token_admin');
       expect(allowed.status).toBe(200);

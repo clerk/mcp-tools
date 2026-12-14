@@ -37,7 +37,6 @@ import {
 const mcpAuthOptions = {
   resourceUrl: 'https://mcp.example.com/mcp',
   requiredScopes: ['profile', 'email'],
-  reporting: true,
 } satisfies McpAuthOptions;
 
 function createServer() {
@@ -175,7 +174,7 @@ app.listen(3000);
 
 An Express handler that authenticates each MCP request, then serves it with `handler`: the handler `createMcpHandler` from `@modelcontextprotocol/server` returns, which it runs through `toNodeHandler` from `@modelcontextprotocol/node`, or an Express handler of your own. By default it verifies OAuth access tokens with Clerk, including that their audience is this endpoint. Pass `verifyToken` to verify tokens with your own function instead. Mount it with `app.all`, after `express.json()`.
 
-`mcpAuth(options)`, the middleware it replaces, is deprecated. It takes the same options except `reporting`, which it refuses with a `Clerk error:`, since it never sees a tool call.
+`mcpAuth(options)`, the middleware it replaces, is deprecated and will be removed in 2.0. It takes the same options except `reporting`, which it refuses with a `Clerk error:`, since it never sees a tool call, and logs a one-time `Clerk warning:` naming `clerkInstrumentHandler`. See [Migrating to `clerkInstrumentHandler`](../README.md#migrating-to-clerkinstrumenthandler).
 
 **Options:**
 
@@ -186,7 +185,7 @@ An Express handler that authenticates each MCP request, then serves it with `han
 - `publicAccess` (optional) - What else a request without a token may do: `tools` (tool names), and `resources` and `prompts` (`true`, or a list of resource URIs or prompt names), on top of what `discoverable` opens. See [Public access](#public-access).
 - `clerkClient` (optional) - The Clerk client that verifies tokens. Defaults to `clerkClient` from `@clerk/express`, which reads `CLERK_SECRET_KEY` and `CLERK_PUBLISHABLE_KEY` and is loaded on the first request, so an app that passes `verifyToken` or its own client doesn't need `@clerk/express` installed. `clerkInstrumentHandler` doesn't need `clerkMiddleware()` and doesn't read the auth it sets. When the keys don't come from those environment variables, pass a client created with them here, or a function that returns one (or a promise of one), which is called once per request. A value without `authenticateRequest` throws a `Clerk error:` when `clerkInstrumentHandler` is called. Create it with both `secretKey` and `publishableKey`. Without this option, a missing `CLERK_SECRET_KEY` or `CLERK_PUBLISHABLE_KEY` makes every request throw a `Clerk error:` naming it, as in the Hono adapter. A client from `@clerk/backend` must be version 3.19.0 or later, the first with a reliable audience check. Not allowed together with `verifyToken`.
 - `verifyToken` (optional) - `(token: string, req: express.Request) => AuthInfo | undefined | Promise<AuthInfo | undefined>`, a function that verifies the token in place of Clerk and returns the auth data, or `undefined` to reject it. The result must have a finite `expiresAt`, in seconds since the epoch, and a non-empty `clientId`, or the token gets the `401` `invalid_token` challenge, with an `McpTokenVerificationError` cause whose `code` is `token-claims-missing` and whose `message` names the missing field. [MCP authorization](https://modelcontextprotocol.io/specification/2025-06-18/basic/authorization#token-handling), 2025-06-18 and later, has servers validate tokens as [OAuth 2.1 section 5.2](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-v2-1-13#section-5.2) describes, which includes checking that the token is not expired, and [RFC 9068 section 2.2](https://datatracker.ietf.org/doc/html/rfc9068#section-2.2) makes `exp` and `client_id` REQUIRED in a JWT access token. JWT libraries such as `jsonwebtoken` and `jose` check `exp` only when the token has one, so pass it through as `expiresAt`. Auth info from `toClerkAuthInfo` is treated as Clerk-verified, so it passes without an `expiresAt` or a `clientId`, since Clerk checks those itself: build it only from a request state returned by `authenticateRequest(req, { acceptsToken: 'oauth_token', audience: resourceUrl })`, using `requestState.toAuth()`, never from `auth({ acceptsToken: 'oauth_token' })` alone, a cached result, or a hand-built one. Otherwise use the built-in Clerk path, `clerkInstrumentHandler(handler, { clerkClient, resourceUrl })`. Catch the errors your JWT library throws for a token it rejects, such as `JWTExpired` from `jose` or `TokenExpiredError` from `jsonwebtoken`, and return `undefined` or throw an `McpTokenVerificationError`, so the token gets the `401` `invalid_token` challenge, which [RFC 6750 section 3.1](https://datatracker.ietf.org/doc/html/rfc6750#section-3.1) gives an expired or invalid token, and the client can get a new one. Any other error the function throws means the token could not be verified at all: it gets the JSON `{"error":"server_error"}` answer, with a `500` unless the error has a `429` or `5xx` `status`, and the client keeps the token.
-- `reporting` (optional) - `true`, or an options object, to report MCP activity to Clerk: tool calls, auth failures, and initialize, list, resource read and prompt get requests. Off by default. See [Reporting MCP activity](#reporting-mcp-activity).
+- `reporting` (optional) - MCP activity reporting to Clerk: tool calls, auth failures, and initialize, list, resource read and prompt get requests. On by default. Pass `false` to turn it off, or an options object to change what is reported. See [Reporting MCP activity](#reporting-mcp-activity) and [Turning reporting off](#turning-reporting-off).
 
 **Example:**
 
@@ -229,7 +228,7 @@ app.use(express.json());
 app.all('/mcp', clerkInstrumentHandler(createMcpHandler(createServer), { verifyToken }));
 ```
 
-Version 0.9.0 took the verifier alone, as `await mcpAuth(verifyToken)`. That form now throws a `Clerk error:` at startup; pass `mcpAuth({ verifyToken, ...options })` instead.
+Version 0.9.0 took the verifier alone, as `await mcpAuth(verifyToken)`. That form now throws a `Clerk error:` at startup; pass `clerkInstrumentHandler(handler, { verifyToken, ...options })` instead.
 
 Unknown option keys, such as `requiredScope` instead of `requiredScopes`, throw a `Clerk error:` at setup rather than being ignored. Setting both `clerkClient` and `verifyToken` also throws: choose Clerk verification with `clerkClient` and `resourceUrl`, or your own `verifyToken`. `properties` belongs only to `protectedResourceMetadataHandler`. `onAuthFailure` belongs to Next.js's `clerkInstrumentHandler` and the fetch entry's `clerkInstrumentHandler` and `createClerkMcpWorker` (`@clerk/mcp-tools/fetch`). Here `clerkInstrumentHandler`, `mcpAuth`, and `protectedResourceMetadataHandler` reject it with a `Clerk error:`; read `res.locals.mcpAuthFailure` instead, as described below.
 
@@ -269,11 +268,24 @@ app.all(
 
 ## Reporting MCP activity
 
-With `reporting`, Clerk records each tool call your MCP server answers: the tool, whether it succeeded, how long it took, and who called it. The calls show up in your instance's MCP analytics and audit log. Tool arguments and results are never sent.
+By default, Clerk records each tool call your MCP server answers: the tool, whether it succeeded, how long it took, and who called it. The calls show up in your instance's MCP analytics and audit log. Tool arguments and results are never sent. To turn reporting off, pass `reporting: false`: see [Turning reporting off](#turning-reporting-off).
+
+### Turning reporting off
+
+Reporting is on by default. To turn it off, pass `reporting: false` in the options of `clerkInstrumentHandler`. Nothing is then sent to Clerk, and the instance's MCP analytics and audit log show no activity from this server:
+
+```ts
+const mcpAuthOptions = {
+  resourceUrl: 'https://mcp.example.com/mcp',
+  reporting: false,
+} satisfies McpAuthOptions;
+```
+
+`reporting: false` turns off every report: tool calls, the other requests below, and auth failures. To keep reporting but leave out who made each call, pass `reporting: { identity: false }` instead. A server without a Clerk secret key, from `reporting.secretKey` or `CLERK_SECRET_KEY`, can't report, and logs a one-time `Clerk warning:` until it has one or sets `reporting: false`.
 
 It takes both calls from the [Quick Start](#example-with-clerk-authentication):
 
-- `clerkInstrumentHandler(handler, { ...options, reporting: true })` on the route knows who made each request.
+- `clerkInstrumentHandler(handler, options)` on the route knows who made each request.
 - `clerkInstrumentServer(server)` where each MCP server is created sees each tool call and the other requests below. It replaces `connect` on that server object only, and changes nothing a client sees. Call it before registering tools, resources, and prompts: it also wraps `registerTool`, `registerResource`, and `registerPrompt`, and `tool`, `resource`, and `prompt` on MCP SDK 1.x, to time each handler, tell a throw from a returned error, and name each resource read by the resource it matched. Anything registered before it, or whose callback is replaced with `update({ callback })`, is reported without them.
 
 A POST whose server was never passed to `clerkInstrumentServer` logs a one-time `Clerk warning:`, and so does an instrumented server answering a call that the deprecated `mcpAuth` authenticated.
@@ -287,7 +299,7 @@ Each report has:
 
 Reports never carry the client's IP address, its `User-Agent`, or its MCP session ID.
 
-Pass an options object instead of `true` to turn fields off, or to choose which tools are reported:
+Pass an options object to turn fields off, or to choose which tools are reported:
 
 ```ts
 const mcpAuthOptions = {
@@ -414,7 +426,7 @@ It answers as `serverCardHandler` does, with `application/ai-catalog+json`, and 
 
 ### `streamableHttpHandler`
 
-**Deprecated.** Use [`clerkInstrumentHandler`](#clerkinstrumenthandlerhandler-options) with the handler `createMcpHandler` from `@modelcontextprotocol/server` returns. `streamableHttpHandler` doesn't report tool calls.
+**Deprecated, and removed in 2.0.** Use [`clerkInstrumentHandler`](#clerkinstrumenthandlerhandler-options) with the handler `createMcpHandler` from `@modelcontextprotocol/server` returns, as [Migrating to `clerkInstrumentHandler`](../README.md#migrating-to-clerkinstrumenthandler) shows. `streamableHttpHandler` doesn't report tool calls.
 
 Express handler that processes MCP requests using the streamable HTTP transport from the MCP SDK. A fresh server and transport are created for each request, so concurrent requests don't share state. The server is stateless, so it has no session for a `GET` to stream on or a `DELETE` to end. Any request that isn't a `POST` gets a `405` with `Allow: POST` and a JSON-RPC `Method not allowed.` error, the same answer MCP SDK 2 gives. Mount it with `app.all('/mcp', ...)`, so a `GET` gets the `405` rather than an Express `404`. To serve MCP behind Clerk auth, use [`clerkInstrumentHandler`](#clerkinstrumenthandlerhandler-options) instead, which answers a `GET` without a token with the `401` or, with [public access](#public-access), the `405`.
 

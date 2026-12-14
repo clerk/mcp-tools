@@ -80,7 +80,7 @@ const autoRegisteredFeedback = new WeakMap<object, RegisteredFeedbackTool>();
 
 /**
  * Lets Clerk see the tool calls and other requests of an MCP server that `clerkInstrumentHandler` serves, to report
- * them when its `reporting` option is on. Call it once on each server where it is created, before the server
+ * them unless its `reporting` option is `false`. Call it once on each server where it is created, before the server
  * connects: in the factory you give the MCP SDK's `createMcpHandler`, or in the callback of `createMcpHandler` from
  * `mcp-handler`. A second call on the same server does nothing.
  *

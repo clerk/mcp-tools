@@ -33,6 +33,7 @@ import {
   resolveReporting,
   withoutReporting,
 } from '../tool-call-reporting';
+import { warnWithClerkMcpAuthDeprecated } from '../auth-deprecation';
 import { withResponseTraceparent } from '../response-traceparent';
 
 export type { AICatalogHandlerOptions, ServerCardHandlerOptions };
@@ -248,7 +249,7 @@ type McpAuthFailureOption = {
  * `clerkMiddleware()` instead, or runs in keyless mode, passes `clerkClient: () => clerkClient()` from
  * `@clerk/nextjs/server`, with the MCP route in the middleware's matcher. With `verifyToken`, that function verifies
  * each token with the request, `resourceUrl` is optional, and `clerkClient` is not allowed. `onAuthFailure` is
- * available either way. `reporting` turns on MCP activity reporting. The deprecated `withClerkMcpAuth` takes the
+ * available either way. MCP activity reporting is on unless `reporting` is `false`. The deprecated `withClerkMcpAuth` takes the
  * same options without it.
  */
 export type McpAuthOptions = McpAuthFailureOption &
@@ -302,12 +303,16 @@ const withClerkMcpAuthCallForm =
  *   resourceUrl: "https://mcp.example.com/mcp",
  * });
  * ```
- * @deprecated Use `clerkInstrumentHandler(handler, options)`, which authenticates the same way and can report tool calls
+ * @deprecated Replace `withClerkMcpAuth(handler, options)` with `clerkInstrumentHandler(handler, options)`, which takes
+ * the same handler and options, authenticates each request the same way, and reports MCP activity to Clerk unless you
+ * pass `reporting: false`. `withClerkMcpAuth` will be removed in `@clerk/mcp-tools` 2.0. See
+ * https://github.com/clerk/mcp-tools#migrating-to-clerkinstrumenthandler
  */
 export function withClerkMcpAuth(
   handler: McpRouteHandler,
   options: McpAuthFailureOption & MiddlewareAuthOptions<Request>,
 ): (req: Request) => Promise<Response> {
+  warnWithClerkMcpAuthDeprecated();
   if (typeof handler !== 'function') {
     throw new Error(
       `Clerk error: withClerkMcpAuth from @clerk/mcp-tools/next takes the route handler first. Call it as ${withClerkMcpAuthCallForm}`,
@@ -432,7 +437,7 @@ const clerkInstrumentHandlerCallForm =
  * `handler` with its auth info, also set on `req.auth`, where `mcp-handler` reads it. Tools read it as
  * `ctx.http?.authInfo`.
  *
- * With `reporting`, it reports to Clerk the tool calls of each server passed to `clerkInstrumentServer`, and each 401,
+ * Unless `reporting` is `false`, it reports to Clerk the tool calls of each server passed to `clerkInstrumentServer`, and each 401,
  * 403 or 421 it answers, with `CLERK_SECRET_KEY`. The reports are sent with `after()` from `next/server` once the
  * response is over, so serverless functions keep running until they are sent.
  * @param handler - The route handler `createMcpHandler` from `mcp-handler` returns, the handler `createMcpHandler` from
@@ -456,7 +461,6 @@ const clerkInstrumentHandlerCallForm =
  * const route = clerkInstrumentHandler(handler, {
  *   resourceUrl: 'https://mcp.example.com/mcp',
  *   requiredScopes: ['profile', 'email'],
- *   reporting: true,
  * });
  *
  * export { route as GET, route as POST, route as DELETE };
