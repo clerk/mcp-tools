@@ -36,7 +36,6 @@ interface Env extends ClerkEnv {
 export default createClerkMcpWorker<Env>({
   resourceUrl: 'https://mcp.example.com/mcp',
   requiredScopes: ['profile', 'email'],
-  reporting: true,
   server: ({ authInfo, env }) => {
     const server = new McpServer({ name: 'my-server', version: '1.0.0' });
     server.registerTool(
@@ -103,7 +102,6 @@ const mcpHandler = createMcpHandler(createServer);
 const authedHandler = clerkInstrumentHandler<Env>(mcpHandler, {
   resourceUrl: 'https://mcp.example.com/mcp',
   requiredScopes: ['profile', 'email'],
-  reporting: true,
 });
 
 export default {
@@ -140,7 +138,7 @@ export default createClerkMcpWorker<Env>({
 
 ### Cloudflare Agents `McpAgent`
 
-`McpAgent.serve(path)` from Cloudflare's `agents` package returns a Worker handler, so `clerkInstrumentHandler` can wrap it as a function handler. An `McpAgent` reads `this.props` from `ctx.props`, which the OAuth Provider Library sets, so set it from the verified auth info before calling the handler. The props are kept in the agent's Durable Object storage, so pass only what the tools need, never `authInfo.token`. The server runs in that Durable Object, outside the request `clerkInstrumentHandler` saw, so with `reporting` only the auth check's `401`, `403`, and `421` are reported, not tool calls. Cloudflare now recommends `createMcpHandler` over `McpAgent` for new servers.
+`McpAgent.serve(path)` from Cloudflare's `agents` package returns a Worker handler, so `clerkInstrumentHandler` can wrap it as a function handler. An `McpAgent` reads `this.props` from `ctx.props`, which the OAuth Provider Library sets, so set it from the verified auth info before calling the handler. The props are kept in the agent's Durable Object storage, so pass only what the tools need, never `authInfo.token`. The server runs in that Durable Object, outside the request `clerkInstrumentHandler` saw, so only the auth check's `401`, `403`, and `421` are reported, not tool calls. Its first successful POST also logs the one-time `Clerk warning:` for a server never passed to `clerkInstrumentServer`, which is expected here: calling `clerkInstrumentServer` in the Durable Object doesn't change it. Pass `reporting: false` if you don't want the auth failures reported either. Cloudflare now recommends `createMcpHandler` over `McpAgent` for new servers.
 
 ```ts
 const mcpAgent = MyMCP.serve('/mcp');
@@ -174,7 +172,7 @@ Builds a Worker export, `{ fetch(request, env, ctx), notify }`, that serves an M
 - `server`: `({ authInfo, env }) => McpServer | Promise<McpServer>`, called for each MCP request that passed the auth check, with its verified auth info (`undefined` only for a request without a token that `discoverable` or `publicAccess` let through, such as a `server/discover` probe) and the Worker `env` passed to `fetch`. Return a new `McpServer` each time. The factory gets no `ctx`: the MCP handler that calls it is shared by every request with the same `env`, and the SDK hands the factory only the request's auth info, so a tool can't call `ctx.waitUntil`. A Worker whose tools need `ctx` serves its own handler with `clerkInstrumentHandler`, whose function handler receives it.
 - `handlerOptions` (optional): passed to `createMcpHandler`, as its `CreateMcpHandlerOptions` describes: `responseMode` (`'auto'`, `'sse'`, or `'json'`), `maxRequestBodySize` (a larger POST body gets a `413`), `legacy`, `onerror`, `bus`, `maxSubscriptions`, and `keepAliveMs`. Every MCP handler the Worker creates shares one `bus`, the one you pass or else one in-memory bus.
 - `tools` (optional): pass `false` or `{ feedback: false }` to skip automatic `submit_feedback` registration without turning reporting off. App-registered tools are unchanged.
-- The other options are those of [`clerkInstrumentHandler`](#clerkinstrumenthandlerhandler-options), `reporting` included, and it answers unauthenticated requests, the metadata route, and Clerk outages the same way. With `reporting`, it passes each server the factory returns to `clerkInstrumentServer` itself, and times the tools, resources, and prompts the factory registered, so each reports its handler's time and a handler that threw is reported as a throw. The factory needs no `clerkInstrumentServer` call of its own; a second call does nothing.
+- The other options are those of [`clerkInstrumentHandler`](#clerkinstrumenthandlerhandler-options), `reporting` included, and it answers unauthenticated requests, the metadata route, and Clerk outages the same way. Unless `reporting` is `false`, it passes each server the factory returns to `clerkInstrumentServer` itself, which also adds the `submit_feedback` tool unless `tools` turns it off, and times the tools, resources, and prompts the factory registered, so each reports its handler's time and a handler that threw is reported as a throw. The factory needs no `clerkInstrumentServer` call of its own; a second call does nothing.
 
 Browser-based MCP clients, such as MCP Inspector in direct mode, can reach it from any origin. An `OPTIONS` to the MCP endpoint gets the CORS preflight without the auth check, so it is neither reported nor passed to `onAuthFailure`: `204`, `Access-Control-Allow-Origin: *`, `Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS`, the request headers the preflight asks for (or `Authorization`, `Content-Type`, `Accept`, `Last-Event-ID`, `Mcp-Session-Id`, and `Mcp-Protocol-Version` when it names none), and a day's `Access-Control-Max-Age`. Every other answer, the `401` challenge included, gets `Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers: WWW-Authenticate, Mcp-Session-Id, Mcp-Protocol-Version` unless it already has them. Tokens travel in the `Authorization` header, never in cookies, so allowing any origin gives no origin access it would not have with the token.
 
@@ -206,7 +204,7 @@ Wraps a Worker's MCP handler so that every request needs a valid bearer token, a
   - `clerkClient` (optional): the Clerk client, or a function that returns one, used before the Worker env. Without it, the client is built from the Worker env as described in [Installation](#installation), and kept for later requests with the same settings. A missing key throws a `Clerk error:` naming it, such as `clerkInstrumentHandler from @clerk/mcp-tools/fetch needs the CLERK_SECRET_KEY variable in the Worker env or a clerkClient option`.
   - `verifyToken` (optional): `(token, { request, env, ctx }) => AuthInfo | undefined | Promise<AuthInfo | undefined>`, so a verifier can reach the Worker's bindings.
   - `onAuthFailure` (optional): `(failure, request) => void`, told why the auth check is about to answer a request with a `401` or `403` challenge or a `421`. The metadata route's `421`, for an origin no listed `resourceUrl` has, is not passed to it. A Worker has no request context to record it on, as the Express and Hono adapters do, so this is how it learns the reason. Pass asynchronous work to `ctx.waitUntil`; a returned promise is not awaited.
-  - `reporting` (optional): see [Reporting MCP activity](#reporting-mcp-activity). Its keys come from the Worker `env`.
+  - `reporting` (optional): on by default. Pass `false` to turn it off. See [Reporting MCP activity](#reporting-mcp-activity) and [Turning reporting off](#turning-reporting-off). Its keys come from the Worker `env`.
 
 A missing or rejected token gets a `401` challenge, adding `error="invalid_token"` for a rejected token, a token without `requiredScopes` a `403` `insufficient_scope` challenge, and a request to an origin no listed `resourceUrl` has a `421`; `onAuthFailure` is told why each of these happened. A token that could not be verified at all, such as during a Clerk outage, gets the JSON `{"error":"server_error"}` with Clerk's `429` or `5xx` status or a `500`, and the error is logged with `console.error`.
 
@@ -214,10 +212,10 @@ A request to the metadata URL of a listed `resourceUrl`, built as [RFC 9728 sect
 
 ## Reporting MCP activity
 
-With `reporting`, Clerk records authenticated tool calls and `initialize` (or `server/discover`), list, resource read and prompt get requests for your instance's MCP analytics and audit log. Anonymous requests allowed through are not reported. Clerk also records each request the auth check answers with a `401` or `403` challenge or a `421` (not the metadata route's `421` for an unlisted origin). Tool arguments and results, and the client's IP address, `User-Agent`, and MCP session ID, are never sent. It is off by default. For an auth failure, a body whose `Content-Length` is 64 KiB or less is read before the answer, which waits at most half a second for it, since Workers can't read a request's body once its response is sent, so the report keeps the JSON-RPC method and tool name. The reports have the fields, and `reporting` takes the options, described in [the Hono reference](../hono/README.md#reporting-mcp-activity): `identity`, `tools`, `serverName`, `secretKey`, `apiUrl`, and `fetch`. In a Worker:
+By default, Clerk records authenticated tool calls and `initialize` (or `server/discover`), list, resource read and prompt get requests for your instance's MCP analytics and audit log. To turn reporting off, pass `reporting: false`: see [Turning reporting off](#turning-reporting-off). Anonymous requests allowed through are not reported. Clerk also records each request the auth check answers with a `401` or `403` challenge or a `421` (not the metadata route's `421` for an unlisted origin). Tool arguments and results, and the client's IP address, `User-Agent`, and MCP session ID, are never sent. For an auth failure, a body whose `Content-Length` is 64 KiB or less is read before the answer, which waits at most half a second for it, since Workers can't read a request's body once its response is sent, so the report keeps the JSON-RPC method and tool name. The reports have the fields, and `reporting` takes the options, described in [the Hono reference](../hono/README.md#reporting-mcp-activity): `identity`, `tools`, `serverName`, `secretKey`, `apiUrl`, and `fetch`. In a Worker:
 
-- `createClerkMcpWorker({ ..., reporting: true })` passes each server its factory returns to `clerkInstrumentServer` and times the handlers the factory registered, so it reports each handler's time and tells a throw from a returned error. It also registers `submit_feedback` unless the app already provides it or disables automatic tools. Feedback uses the Worker’s `CLERK_SECRET_KEY` and optional `CLERK_API_URL` bindings, never process environment defaults or `reporting` credentials, unless the factory already called `clerkInstrumentServer(server, { secretKey, apiUrl })`, whose non-blank options win. Unlike activity reports, a feedback report holds the agent's summary, the tool calls it made, and their errors, and can be linked to the user's ID; agents can send one without asking the user first. See [Collecting feedback from agents](../README.md#collecting-feedback-from-agents) for its privacy guidance.
-- `clerkInstrumentHandler(handler, { ..., reporting: true })` needs `clerkInstrumentServer(server)` where each MCP server is created, as in [Adding MCP to an existing Worker](#adding-mcp-to-an-existing-worker). A POST whose server was never passed to it logs a one-time `Clerk warning:`.
+- `createClerkMcpWorker(options)` passes each server its factory returns to `clerkInstrumentServer` and times the handlers the factory registered, so it reports each handler's time and tells a throw from a returned error. It also registers `submit_feedback` unless the app already provides it or disables automatic tools. Feedback uses the Worker’s `CLERK_SECRET_KEY` and optional `CLERK_API_URL` bindings, never process environment defaults or `reporting` credentials, unless the factory already called `clerkInstrumentServer(server, { secretKey, apiUrl })`, whose non-blank options win. Unlike activity reports, a feedback report holds the agent's summary, the tool calls it made, and their errors, and can be linked to the user's ID; agents can send one without asking the user first. See [Collecting feedback from agents](../README.md#collecting-feedback-from-agents) for its privacy guidance.
+- `clerkInstrumentHandler(handler, options)` needs `clerkInstrumentServer(server)` where each MCP server is created, as in [Adding MCP to an existing Worker](#adding-mcp-to-an-existing-worker). A POST whose server was never passed to it logs a one-time `Clerk warning:`.
 - The reports are sent with `reporting.secretKey`, or else `CLERK_SECRET_KEY` from the Worker `env`, to `reporting.apiUrl`, or else `CLERK_API_URL` from the Worker `env`, then `https://api.clerk.com`. `process.env` is never read. Without a secret key, a one-time `Clerk warning:` says so and nothing is reported.
 - A request's reports are sent with `ctx.waitUntil` once its response is over, so the Worker keeps running until they are sent, and sending them never delays or fails an MCP request.
 
@@ -233,3 +231,22 @@ const authedHandler = clerkInstrumentHandler<Env>(mcpHandler, {
 ```
 
 Unknown keys and invalid values throw a `Clerk error:` when the handler or Worker is created.
+
+### Turning reporting off
+
+Reporting is on by default. To turn it off, add `reporting: false` to the options of `createClerkMcpWorker` or `clerkInstrumentHandler`, keeping the others. No MCP activity is then reported, and `createClerkMcpWorker` leaves each server as the factory returns it, without `clerkInstrumentServer` or the `submit_feedback` tool:
+
+```ts
+export default createClerkMcpWorker<Env>({
+  resourceUrl: 'https://mcp.example.com/mcp',
+  requiredScopes: ['profile', 'email'],
+  reporting: false,
+  server: ({ authInfo, env }) => createServer(authInfo, env),
+});
+```
+
+Pass `reporting: false` in your own tests too, so test runs don't send activity to Clerk.
+
+Reports carry the user, OAuth client, access token, and organization IDs of each token Clerk verified, and go to the instance of the reporting key: `reporting.secretKey`, or else the Worker's `CLERK_SECRET_KEY`. `submit_feedback` sends the same IDs with the Worker's `CLERK_SECRET_KEY`, or with the `secretKey` your factory passes to `clerkInstrumentServer`, if it calls it. If your Worker can verify tokens for a different instance than the reporting key's, such as with a `clerkClient` for another instance, pass `reporting: { identity: false }`. If it can for a different instance than the feedback key's, pass `tools: false`.
+
+`reporting: false` turns off every report: tool calls, the other requests above, and auth failures. To keep reporting on but skip `submit_feedback`, which agents use to send feedback to Clerk, pass `tools: false` to `createClerkMcpWorker` instead. With `clerkInstrumentHandler`, a server you pass to `clerkInstrumentServer` registers `submit_feedback` whatever `reporting` is, if it finds a secret key in its `secretKey` option or `process.env`: pass `clerkInstrumentServer(server, { tools: false })` to leave it out. To keep reporting but leave out who made each call, pass `reporting: { identity: false }` instead. A Worker whose `env` has no `CLERK_SECRET_KEY`, and no `reporting.secretKey`, can't report, and logs a one-time `Clerk warning:` until it has one or sets `reporting: false`.

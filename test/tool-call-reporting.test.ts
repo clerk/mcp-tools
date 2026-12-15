@@ -796,7 +796,7 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/hono', () => {
   test('reports nothing when reporting is off', async () => {
     const sink = reportSink();
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
-    const app = honoApp(sdkV2Handler());
+    const app = honoApp(sdkV2Handler(), { reporting: false });
 
     await callTools(app.fetch);
     await app.settled();
@@ -806,14 +806,22 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/hono', () => {
   });
 
   test('warns once when the server was not passed to clerkInstrumentServer', async () => {
+    // Fresh modules, since reporting is on by default and other tests may have logged this once-per-process warning
+    vi.resetModules();
+    const freshHono = await import('../hono');
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const sink = reportSink();
-    const app = honoApp(sdkV2Handler(false), {
-      reporting: { fetch: sink.fetch, secretKey: SECRET_KEY },
-    });
+    const app = new Hono();
+    app.all(
+      '/mcp',
+      freshHono.clerkInstrumentHandler(sdkV2Handler(false), {
+        resourceUrl: RESOURCE_URL,
+        clerkClient,
+        reporting: { fetch: sink.fetch, secretKey: SECRET_KEY },
+      } as honoAdapter.McpAuthOptions),
+    );
 
-    await callTools(app.fetch);
-    await app.settled();
+    await callTools((input, init) => Promise.resolve(app.fetch(new Request(input, init))));
 
     expect(sink.fetch).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledTimes(1);
@@ -1040,10 +1048,10 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/express', () => {
 
     await withListening(app, (baseUrl) => callTools(fetch, `${baseUrl}/mcp`));
 
-    // `streamableHttpHandler` also warns, once per process, that it is deprecated; `sdk1-deprecation.test.ts` covers it
+    // `mcpAuth` and `streamableHttpHandler` also warn, once per process, that they are deprecated; other tests cover those
     const warnings = warn.mock.calls
       .map(([message]) => message)
-      .filter((message) => !String(message).startsWith('Clerk warning: `streamableHttpHandler`'));
+      .filter((message) => !String(message).includes('is deprecated'));
     expect(warnings).toEqual([
       expect.stringMatching(
         /^Clerk warning: clerkInstrumentServer only sees tool calls that clerkInstrumentHandler authenticated/,
@@ -1077,9 +1085,12 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/next', () => {
 
   test('warns once and serves the request when no secret key is set', async () => {
     vi.stubEnv('CLERK_SECRET_KEY', '');
+    // Fresh modules, since reporting is on by default and other tests may have logged this once-per-process warning
+    vi.resetModules();
+    const freshNext = await import('../next');
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const sink = reportSink();
-    const route = nextAdapter.clerkInstrumentHandler(sdkV2Handler(), {
+    const route = freshNext.clerkInstrumentHandler(sdkV2Handler(), {
       resourceUrl: RESOURCE_URL,
       clerkClient,
       reporting: { fetch: sink.fetch },
@@ -1090,7 +1101,7 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/next', () => {
 
     expect(sink.fetch).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith(
-      'Clerk warning: clerkInstrumentHandler needs the CLERK_SECRET_KEY environment variable or reporting.secretKey to report MCP activity, so nothing is reported',
+      'Clerk warning: clerkInstrumentHandler needs the CLERK_SECRET_KEY environment variable or reporting.secretKey to report MCP activity, so nothing is reported. Set reporting: false to turn reporting off',
     );
   });
 
@@ -1140,7 +1151,11 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/fetch', () => {
 
   test('reports nothing when reporting is off', async () => {
     const sink = reportSink();
-    const worker = workerApp(sdkV2Handler(), {}, { CLERK_SECRET_KEY: SECRET_KEY });
+    const worker = workerApp(
+      sdkV2Handler(),
+      { reporting: false },
+      { CLERK_SECRET_KEY: SECRET_KEY },
+    );
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
 
     await callTools(worker.fetch);
@@ -1322,6 +1337,7 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
         resourceUrl: RESOURCE_URL,
         clerkClient,
         server: createServer,
+        reporting: false,
       }),
     );
 
@@ -2397,8 +2413,9 @@ describe('request reports', () => {
   });
 
   test('send nothing when reporting is off', async () => {
+    vi.stubEnv('CLERK_SECRET_KEY', SECRET_KEY);
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
-    const app = honoApp(everythingV2Handler());
+    const app = honoApp(everythingV2Handler(), { reporting: false });
 
     await useEverything(app.fetch);
     await app.settled();
@@ -2510,17 +2527,47 @@ describe('client IDs in reports', () => {
 });
 
 describe('reporting options', () => {
-  test('defaults every field on', () => {
-    expect(resolveReporting('clerkInstrumentHandler', true)).toEqual({
+  // Each app gets a secret key, so `reporting: false` is what keeps it quiet
+  test.each<[string, (options: { reporting?: false }) => ReturnType<typeof honoApp>]>([
+    [
+      'the fetch entry',
+      (options) => workerApp(sdkV2Handler(), options, { CLERK_SECRET_KEY: SECRET_KEY }),
+    ],
+    ['hono', (options) => honoApp(sdkV2Handler(), options)],
+  ])('%s reports with reporting left out, and not with reporting: false', async (_, app) => {
+    vi.stubEnv('CLERK_SECRET_KEY', SECRET_KEY);
+    const reports = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => new Response(null, { status: 202 }));
+    const sent = () =>
+      reports.mock.calls.filter(([input]) =>
+        String(input instanceof Request ? input.url : input).endsWith('/v1/mcp_events'),
+      ).length;
+
+    const off = app({ reporting: false });
+    await callTools(off.fetch);
+    await off.settled();
+    expect(sent()).toBe(0);
+
+    const byDefault = app({});
+    await callTools(byDefault.fetch);
+    await byDefault.settled();
+    expect(sent()).toBeGreaterThan(0);
+  });
+
+  test('is on by default, with every field on, and off only with false', () => {
+    const defaults = {
       identity: true,
       tools: undefined,
       serverName: undefined,
       secretKey: undefined,
       apiUrl: undefined,
       fetch: undefined,
-    });
+    };
+    expect(resolveReporting('clerkInstrumentHandler', undefined)).toEqual(defaults);
+    expect(resolveReporting('clerkInstrumentHandler', true)).toEqual(defaults);
+    expect(resolveReporting('clerkInstrumentHandler', {})).toEqual(defaults);
     expect(resolveReporting('clerkInstrumentHandler', false)).toBeUndefined();
-    expect(resolveReporting('clerkInstrumentHandler', undefined)).toBeUndefined();
   });
 
   test.each([
@@ -2713,10 +2760,13 @@ describe('tool call reports', () => {
 
   test.each([
     [401, '. Check the secret key'],
-    [403, '. MCP analytics may not be enabled for this instance'],
+    [
+      403,
+      '. MCP analytics may not be enabled for this instance. Set reporting: false to turn reporting off',
+    ],
     [
       404,
-      '. The MCP events endpoint may be unavailable, or MCP analytics may not be enabled for this instance',
+      '. The MCP events endpoint may be unavailable, or MCP analytics may not be enabled for this instance. Set reporting: false to turn reporting off',
     ],
     [413, ''],
     [429, ''],
@@ -2934,6 +2984,7 @@ async function sendToAdapter(
     // The keys a test sets with `vi.stubEnv` arrive on the Worker env, where a Worker has them
     const worker = workerApp(sdkV2Handler(), handlerOptions as Partial<fetchEntry.McpAuthOptions>, {
       CLERK_PUBLISHABLE_KEY: process.env.CLERK_PUBLISHABLE_KEY,
+      CLERK_SECRET_KEY: process.env.CLERK_SECRET_KEY,
     });
     const answer = await read(await worker.fetch(url, init));
     await worker.settled();
@@ -2973,7 +3024,7 @@ test.each<AuthFailureAdapter>(['hono', 'express', 'next'])(
     });
     const answer = await sendToAdapter(
       adapter,
-      {},
+      { reporting: false },
       RESOURCE_URL,
       withTraceparent(toolCallInit('ping')),
       handler,
@@ -3206,13 +3257,28 @@ describe.each<AuthFailureAdapter>(['hono', 'express', 'next', 'fetch'])(
     );
 
     test('are not sent when reporting is off', async () => {
+      vi.stubEnv('CLERK_SECRET_KEY', SECRET_KEY);
       const fetchSpy = vi.spyOn(globalThis, 'fetch');
-      const answer = await sendToAdapter(adapter, {}, RESOURCE_URL, authFailureInit(undefined));
+      // Counted by event, since an adapter can send both failures in one batch
+      const uploads = () =>
+        fetchSpy.mock.calls
+          .filter(([input]) =>
+            (input instanceof Request ? input.url : String(input)).includes('/v1/mcp_events'),
+          )
+          .flatMap(([, init]) => (JSON.parse(String(init?.body)) as ReportBody).events).length;
+      const off = await sendToAdapter(
+        adapter,
+        { reporting: false },
+        RESOURCE_URL,
+        authFailureInit(undefined),
+      );
+      // The same failure with reporting left out is reported, so the fixture can report it
+      const on = await sendToAdapter(adapter, {}, RESOURCE_URL, authFailureInit(undefined));
 
-      expect(answer.status).toBe(401);
-      expect(
-        fetchSpy.mock.calls.filter(([input]) => String(input).includes('/v1/mcp_events')),
-      ).toEqual([]);
+      expect([off.status, on.status]).toEqual([401, 401]);
+      await vi.waitFor(() => expect(uploads()).toBeGreaterThan(0), { timeout: 3000 });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(uploads()).toBe(1);
     });
 
     test('leave out a method or tool name they cannot read, or that the Backend API would refuse', async () => {
@@ -3631,6 +3697,39 @@ const workersAuthFailureApps: [
       ),
   ],
 ];
+
+// Reporting is on by default, so a server without a secret key must not hold its challenge for a body it can't report
+test.each([
+  [
+    'hono',
+    () =>
+      honoApp(sdkV2Handler(), {
+        clerkClient: rejectingClerkClient,
+      } as Partial<honoAdapter.McpAuthOptions>),
+  ],
+  ['the fetch entry', () => workerApp(sdkV2Handler(), { clerkClient: rejectingClerkClient })],
+])(
+  'clerkInstrumentHandler on %s answers without waiting for the body when it has no secret key',
+  async (_, app) => {
+    vi.stubEnv('CLERK_SECRET_KEY', '');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const body = new ReadableStream<Uint8Array>();
+    const init = authFailureInit(`Bearer ${REJECTED_TOKEN}`);
+    const headers = new Headers(init.headers);
+    headers.set('content-length', '2');
+
+    const startedAt = Date.now();
+    const response = await app().fetch(RESOURCE_URL, {
+      ...init,
+      headers,
+      body,
+      duplex: 'half',
+    } as RequestInit);
+
+    expect(response.status).toBe(401);
+    expect(Date.now() - startedAt).toBeLessThan(250);
+  },
+);
 
 describe.each(workersAuthFailureApps)(
   'auth failure reports from %s, as Cloudflare Workers runs it',

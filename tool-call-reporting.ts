@@ -26,7 +26,10 @@ import {
 export type ReportingOptions = {
   /**
    * Whether to send the Clerk user ID, OAuth client ID, access token ID, and organization ID of a token Clerk
-   * verified. Defaults to `true`. Tokens a `verifyToken` function verified never send them.
+   * verified, as `toClerkAuthInfo` marks it. Defaults to `true`. They go to the instance of the reporting key
+   * (`secretKey`, or else `CLERK_SECRET_KEY`), so if tokens may be verified by another Clerk instance than that key's,
+   * such as with a `clerkClient` for another instance or `clerkMiddleware` choosing the instance per request, pass
+   * `false`.
    */
   identity?: boolean | undefined;
   /**
@@ -61,9 +64,10 @@ export type ReportingOption = {
   /**
    * Reports each tool call that `clerkInstrumentHandler` authenticated and a `clerkInstrumentServer` server answered
    * to Clerk, where it shows up in the instance's MCP analytics and audit log, along with that server's `initialize`,
-   * list, resource read and prompt get requests, and each request it answered with a 401, 403 or 421. `true` reports
-   * with the defaults of `ReportingOptions`, and an options object turns individual fields off. Off by default. Calls
-   * without a token, which `publicAccess` lets through, are not reported.
+   * list, resource read and prompt get requests, and each request it answered with a 401, 403 or 421. On by default,
+   * with the defaults of `ReportingOptions`: pass `false` to turn reporting off, or an options object to turn
+   * individual fields off. `true` is the same as leaving it out. Calls without a token, which `publicAccess` lets
+   * through, are not reported.
    */
   reporting?: boolean | ReportingOptions | undefined;
 };
@@ -133,10 +137,12 @@ const DEFAULT_RETRY_AFTER_MS = 60 * 1000;
 const MAX_RETRY_AFTER_MS = 60 * 60 * 1000;
 // The ingest endpoint can refuse reports with a 403 or 404 when MCP analytics is not enabled for the instance
 const INGEST_DENIAL_PAUSE_MS = 5 * 60 * 1000;
+// Ends each warning a server can stop by not reporting, since reporting is on by default
+const TURN_OFF_HINT = 'Set reporting: false to turn reporting off';
 const STATUS_HINTS: Partial<Record<number, string>> = {
   401: '. Check the secret key',
-  403: '. MCP analytics may not be enabled for this instance',
-  404: '. The MCP events endpoint may be unavailable, or MCP analytics may not be enabled for this instance',
+  403: `. MCP analytics may not be enabled for this instance. ${TURN_OFF_HINT}`,
+  404: `. The MCP events endpoint may be unavailable, or MCP analytics may not be enabled for this instance. ${TURN_OFF_HINT}`,
 };
 const FLUSH_DELAY_MS = 1000;
 const SDK = { name: '@clerk/mcp-tools', version };
@@ -147,10 +153,10 @@ const ENVELOPE_BYTES = encoder.encode(JSON.stringify({ sdk: SDK, events: [] })).
 // An event waiting to be sent, with the bytes it adds to a batch's body: its JSON and the comma before it
 type QueuedEvent = { event: McpEvent; bytes: number };
 
-// Whether a `reporting` option turns reporting on: anything but `undefined` and `false`. `resolveReporting` checks
-// the rest.
+// Whether a `reporting` option turns reporting on: anything but `false`, since reporting is on by default.
+// `resolveReporting` checks the rest.
 export function isReportingOn(value: unknown): boolean {
-  return value !== undefined && value !== false;
+  return value !== false;
 }
 
 /**
@@ -160,7 +166,7 @@ export function isReportingOn(value: unknown): boolean {
  */
 export function resolveReporting(caller: string, value: unknown): ToolCallReporting | undefined {
   if (!isReportingOn(value)) return undefined;
-  if (value === true) value = {};
+  if (value === true || value === undefined) value = {};
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error(`Clerk error: ${caller} reporting must be true, false, or an options object`);
   }
@@ -727,7 +733,7 @@ export function checkToolCallContext(
     return;
   warnOnce(
     'not-instrumented',
-    `Clerk warning: ${caller} reports tool calls only from servers passed to clerkInstrumentServer, and this request's server was not. Call clerkInstrumentServer(server) where each MCP server is created`,
+    `Clerk warning: ${caller} reports tool calls only from servers passed to clerkInstrumentServer, and this request's server was not. Call clerkInstrumentServer(server) where each MCP server is created. ${TURN_OFF_HINT}`,
   );
 }
 
@@ -821,20 +827,39 @@ type Reporter = {
 
 const reporters = new Map<typeof fetch | undefined, Map<string, Reporter>>();
 
+/**
+ * The secret key reports are sent with, from `reporting.secretKey` or else the environment. Without one, logs a
+ * one-time warning, since reporting is on by default, and returns `undefined`. Adapters check it before reading a
+ * refused request's body, so a server that can't report never waits for one.
+ */
+export function reportingSecretKey(
+  caller: string,
+  reporting: ToolCallReporting,
+  env: { secretKey: string | undefined },
+): string | undefined {
+  const secretKey: unknown = reporting.secretKey ?? env.secretKey;
+  // A Worker binding that isn't a string, such as a Secrets Store binding, is no key
+  if (typeof secretKey === 'string' && secretKey.trim()) return secretKey;
+  warnOnce(
+    'secret-key',
+    `Clerk warning: ${caller} needs the CLERK_SECRET_KEY environment variable or reporting.secretKey to report MCP activity, so nothing is reported. ${
+      // A Worker reads it from its env, where a binding that is not a string, such as a Secrets Store binding, is no key
+      caller === 'createClerkMcpWorker'
+        ? 'Set the Secret Key as a Worker secret with a string value, such as with `wrangler secret put CLERK_SECRET_KEY`. '
+        : ''
+    }${TURN_OFF_HINT}`,
+  );
+  return undefined;
+}
+
 function reporterFor(
   caller: string,
   reporting: ToolCallReporting,
   env: { secretKey: string | undefined; apiUrl: string | undefined },
 ): Reporter | undefined {
-  const secretKey = reporting.secretKey ?? env.secretKey;
+  const secretKey = reportingSecretKey(caller, reporting, env);
+  if (!secretKey) return undefined;
   const apiUrl = reporting.apiUrl ?? (env.apiUrl || undefined);
-  if (!secretKey?.trim()) {
-    warnOnce(
-      'secret-key',
-      `Clerk warning: ${caller} needs the CLERK_SECRET_KEY environment variable or reporting.secretKey to report MCP activity, so nothing is reported`,
-    );
-    return undefined;
-  }
   const byKey = reporters.get(reporting.fetch) ?? new Map<string, Reporter>();
   reporters.set(reporting.fetch, byKey);
   const cacheKey = JSON.stringify([secretKey, apiUrl ?? null]);

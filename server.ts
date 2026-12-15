@@ -288,7 +288,7 @@ export async function fetchAuthorizationServerMetadata({
  * It verifies nothing itself: pass `requestState.toAuth()` only from
  * `authenticateRequest(req, { acceptsToken: 'oauth_token', audience: resourceUrl })`, which checks this resource's
  * audience (RFC 9068 section 4; RFC 7519 section 4.1.3). `auth({ acceptsToken: 'oauth_token' })` alone is not sufficient.
- * Prefer `mcpAuth({ clerkClient, resourceUrl })` or `withClerkMcpAuth(handler, { clerkClient, resourceUrl })` instead.
+ * Prefer `clerkInstrumentHandler(handler, { clerkClient, resourceUrl })` from your adapter instead.
  * @param auth - The auth object from the audience-checked request state's `toAuth()`
  * @param token - The access token the auth object was produced from
  * @returns A `ClerkAuthInfo`, which is an `AuthInfo` (the MCP SDK auth info type), or `undefined`

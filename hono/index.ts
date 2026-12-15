@@ -35,12 +35,14 @@ import {
   flushAfterResponse,
   reportAuthFailure,
   reportingKey,
+  reportingSecretKey,
   resolveReporting,
   untilSmallBodyRead,
   withoutReporting,
 } from '../tool-call-reporting';
 import { withResponseTraceparent } from '../response-traceparent';
 import { type McpAuthError, type McpAuthFailure, metadataCorsHeaders } from '../server';
+import { warnMcpAuthDeprecated } from '../auth-deprecation';
 import { warnStreamableHttpHandlerDeprecated } from '../streamable-http-deprecation';
 
 declare module 'hono' {
@@ -66,7 +68,7 @@ export type { AICatalogHandlerOptions, ServerCardHandlerOptions };
  * Options for `clerkInstrumentHandler`. Without `verifyToken`, Clerk verifies each token, `resourceUrl` is required as
  * its audience, and `clerkClient` defaults to one built from `CLERK_SECRET_KEY` and `CLERK_PUBLISHABLE_KEY` in the
  * app's environment. With `verifyToken`, that function verifies each token with the Hono context, `resourceUrl` is
- * optional, and `clerkClient` is not allowed. `reporting` turns on MCP activity reporting. The deprecated `mcpAuth`
+ * optional, and `clerkClient` is not allowed. MCP activity reporting is on unless `reporting` is `false`. The deprecated `mcpAuth`
  * takes the same options without it.
  */
 export type McpAuthOptions = MiddlewareAuthOptions<Context> & ReportingOption;
@@ -305,9 +307,12 @@ function withJsonResponse(error: McpAuthError): McpAuthError & { getResponse(): 
  *   streamableHttpHandler(createServer, WebStandardStreamableHTTPServerTransport),
  * );
  * ```
- * @deprecated Use `clerkInstrumentHandler(handler, options)`, which authenticates the same way and can report tool calls
+ * @deprecated Use `clerkInstrumentHandler(handler, options)` instead, with the same options and the handler
+ * `createMcpHandler` from `@modelcontextprotocol/server` returns. `mcpAuth` will be removed in `@clerk/mcp-tools` 2.0.
+ * See https://github.com/clerk/mcp-tools#migrating-to-clerkinstrumenthandler
  */
 export function mcpAuth(options: MiddlewareAuthOptions<Context>): MiddlewareHandler {
+  warnMcpAuthDeprecated();
   options = withoutReporting('mcpAuth', options);
   assertMiddlewareAuthOptions(options);
   const authenticate = honoAuthenticator('mcpAuth', options);
@@ -433,10 +438,9 @@ function requestWithBody(c: Context): Promise<Request> {
  * @typeParam Transport - The transport the class creates, inferred from the class alone
  * @typeParam Server - The server `createServer` returns. It is a separate type parameter so that `Transport` is not
  * inferred from the SDK's general `Transport` interface, which `McpServer.connect` takes.
- * @deprecated If you use MCP SDK 1.x (`@modelcontextprotocol/sdk`), upgrade to MCP SDK 2.x
- * (`@modelcontextprotocol/server`): SDK 1.x can't serve protocol revision 2026-07-28 or `server/discover`, so
- * clients fall back to an older revision. On SDK 2.x, serve the handler `createMcpHandler` returns with
- * `clerkInstrumentHandler(handler, options)`. `streamableHttpHandler` will be removed in `@clerk/mcp-tools` 2.0.
+ * @deprecated Move to MCP SDK 2.x (`@modelcontextprotocol/server`) and serve the handler `createMcpHandler` returns
+ * with `clerkInstrumentHandler(handler, options)` instead. `streamableHttpHandler` will be removed in
+ * `@clerk/mcp-tools` 2.0. See https://github.com/clerk/mcp-tools#migrating-to-clerkinstrumenthandler
  */
 export function streamableHttpHandler<
   Transport extends WebStandardStreamableHttpTransport,
@@ -492,7 +496,7 @@ export function streamableHttpHandler<
  * to an origin no `resourceUrl` lists with a 421, recording the reason in the `mcpAuthFailure` context variable. A
  * request it lets through reaches `handler` with its auth info, which is also the `mcpAuth` context variable.
  *
- * With `reporting`, it reports to Clerk the tool calls of each server passed to `clerkInstrumentServer`, and each 401,
+ * Unless `reporting` is `false`, it reports to Clerk the tool calls of each server passed to `clerkInstrumentServer`, and each 401,
  * 403 or 421 it answers, with the `CLERK_SECRET_KEY` the app's environment has. On Cloudflare Workers the reports are
  * sent with `waitUntil` once the response is over; elsewhere they are sent in batches, about a second after a call or
  * once 100 are waiting.
@@ -520,7 +524,6 @@ export function streamableHttpHandler<
  *   clerkInstrumentHandler(mcp, {
  *     resourceUrl: 'https://mcp.example.com/mcp',
  *     requiredScopes: ['profile', 'email'],
- *     reporting: true,
  *   }),
  * );
  * export default app;
@@ -548,6 +551,14 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
     reporting &&
       ((c, answer) => {
         const keys = env<ClerkEnv>(c);
+        // Without a key nothing can be reported, so the answer doesn't wait for the body
+        if (
+          !reportingSecretKey('clerkInstrumentHandler', reporting, {
+            secretKey: keys.CLERK_SECRET_KEY,
+          })
+        ) {
+          return undefined;
+        }
         // `readJsonBody` takes its copy now, before the answer, so the request is untouched
         const body = c.req.raw.bodyUsed
           ? requestWithBody(c).then((request) =>

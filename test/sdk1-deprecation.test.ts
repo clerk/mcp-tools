@@ -18,7 +18,7 @@ import { withListening } from './mcp-harness';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 const DEPRECATION =
-  "If you use MCP SDK 1.x (`@modelcontextprotocol/sdk`), upgrade to MCP SDK 2.x (`@modelcontextprotocol/server`): SDK 1.x can't serve protocol revision 2026-07-28 or `server/discover`, so clients fall back to an older revision. On SDK 2.x, serve the handler `createMcpHandler` returns with `clerkInstrumentHandler(handler, options)`. `streamableHttpHandler` will be removed in `@clerk/mcp-tools` 2.0.";
+  'Move to MCP SDK 2.x (`@modelcontextprotocol/server`) and serve the handler `createMcpHandler` returns with `clerkInstrumentHandler(handler, options)` instead. `streamableHttpHandler` will be removed in `@clerk/mcp-tools` 2.0. See https://github.com/clerk/mcp-tools#migrating-to-clerkinstrumenthandler';
 const WARNING = `Clerk warning: \`streamableHttpHandler\` is deprecated. ${DEPRECATION}`;
 
 const ADAPTERS = ['hono', 'express'] as const;

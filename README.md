@@ -32,6 +32,8 @@ For detailed implementation guides and examples specific to your framework, see:
 - **[Next.js Integration](./next/README.md)** - Complete guide for building both MCP servers and clients with Next.js
 - **[Fetch (Cloudflare Workers) Integration](./fetch/README.md)** - Serving an authenticated MCP server from a plain `fetch` Worker with `createClerkMcpWorker`, or adding one to an existing Worker with `clerkInstrumentHandler`
 
+Upgrading from 1.0.x? `mcpAuth`, `withClerkMcpAuth`, and `streamableHttpHandler` are deprecated in 1.1.0 in favor of `clerkInstrumentHandler`, which takes the same options. See [Migrating to `clerkInstrumentHandler`](#migrating-to-clerkinstrumenthandler).
+
 Upgrading from 0.9.x? Every entry point was renamed in 1.0.0, with no deprecated aliases. The [changelog](./CHANGELOG.md) maps each old name, such as `mcpAuthClerk`, `protectedResourceHandlerClerk`, `authServerMetadataHandlerClerk`, `verifyClerkToken`, `@clerk/mcp-tools/feedback`, and `@clerk/mcp-tools/create-browser-session`, to its replacement.
 
 ### Table of Contents
@@ -196,13 +198,60 @@ To create an MCP endpoint that handles the actual MCP protocol communication, yo
 - **Next.js**: Use Vercel's `mcp-handler` with `clerkInstrumentHandler` from `@clerk/mcp-tools/next` - see [Next.js guide](./next/README.md#building-an-mcp-server)
 - **Cloudflare Workers and other `fetch` runtimes**: Build the whole Worker with `createClerkMcpWorker`, or serve the handler `createMcpHandler` from `@modelcontextprotocol/server` returns with `clerkInstrumentHandler` from `@clerk/mcp-tools/fetch` - see [Fetch guide](./fetch/README.md#quick-start)
 
-In each framework, call `clerkInstrumentServer(server)` where each MCP server is created, and the route's `clerkInstrumentHandler` can [report its MCP activity to Clerk](#reporting-mcp-activity-to-clerk). `mcpAuth`, `streamableHttpHandler`, and `withClerkMcpAuth`, which this guide still shows in places, are deprecated: `clerkInstrumentHandler` takes the same options.
+In each framework, call `clerkInstrumentServer(server)` where each MCP server is created, and the route's `clerkInstrumentHandler` can [report its MCP activity to Clerk](#reporting-mcp-activity-to-clerk). `mcpAuth`, `streamableHttpHandler`, and `withClerkMcpAuth` are deprecated: see [Migrating to `clerkInstrumentHandler`](#migrating-to-clerkinstrumenthandler).
+
+#### Migrating to `clerkInstrumentHandler`
+
+`clerkInstrumentHandler`, added in 1.1.0, replaces `mcpAuth` from `@clerk/mcp-tools/express` and `@clerk/mcp-tools/hono`, `withClerkMcpAuth` from `@clerk/mcp-tools/next`, and `streamableHttpHandler` from `@clerk/mcp-tools/express` and `@clerk/mcp-tools/hono`. Those still work in 1.x, and each logs a one-time `Clerk warning:` naming its replacement, but they will be removed in 2.0. They also can't [report MCP activity to Clerk](#reporting-mcp-activity-to-clerk): they throw a `Clerk error:` if you pass them `reporting`.
+
+`clerkInstrumentHandler(handler, options)` takes the same options object, authenticates each request the same way, and answers the same `401`, `403`, and `421` challenges. It takes the MCP handler first, so the route is one call instead of a middleware and a handler.
+
+Unlike the functions it replaces, it reports MCP activity to Clerk by default, from 1.2.0, and the `clerkInstrumentServer(server)` call below registers the [`submit_feedback` tool](#collecting-feedback-from-agents) when the server has a Clerk secret key. To keep neither, pass `reporting: false` and `clerkInstrumentServer(server, { tools: { feedback: false } })`, as described in [Turning reporting off](#turning-reporting-off).
+
+In Next.js, rename the call. The route handler and the options stay the same:
+
+```diff
+- import { withClerkMcpAuth } from '@clerk/mcp-tools/next';
++ import { clerkInstrumentHandler, clerkInstrumentServer } from '@clerk/mcp-tools/next';
+
+  const handler = createMcpHandler((server) => {
++   clerkInstrumentServer(server);
+    // ...register your tools
+  });
+
+- const authedHandler = withClerkMcpAuth(handler, mcpAuthOptions);
++ const authedHandler = clerkInstrumentHandler(handler, mcpAuthOptions);
+```
+
+In Express and Hono, `streamableHttpHandler` serves an MCP SDK 1.x server (`@modelcontextprotocol/sdk`), and `clerkInstrumentHandler` serves the handler that `createMcpHandler` from MCP SDK 2.x (`@modelcontextprotocol/server`) returns. Build the server with `McpServer` from `@modelcontextprotocol/server`, and have tools read the verified token from `ctx.http?.authInfo` in place of the `({ authInfo })` argument. Express also needs `@modelcontextprotocol/node` installed. After the switch, uninstall `@modelcontextprotocol/sdk` unless other code in your app imports it.
+
+```diff
+- import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+- import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+- import { mcpAuth, streamableHttpHandler } from '@clerk/mcp-tools/express';
++ import { McpServer, createMcpHandler } from '@modelcontextprotocol/server';
++ import { clerkInstrumentHandler, clerkInstrumentServer } from '@clerk/mcp-tools/express';
+
+  function createServer() {
+    const server = new McpServer({ name: 'my-server', version: '1.0.0' });
++   clerkInstrumentServer(server);
+    // ...register your tools
+    return server;
+  }
+
+- app.all('/mcp', mcpAuth(mcpAuthOptions), streamableHttpHandler(createServer, StreamableHTTPServerTransport));
++ app.all('/mcp', clerkInstrumentHandler(createMcpHandler(createServer), mcpAuthOptions));
+```
+
+Hono is the same, with `@clerk/mcp-tools/hono` and without `@modelcontextprotocol/node`. To stay on MCP SDK 1.x for now, pass `clerkInstrumentHandler` a handler of your own that serves the request with the SDK's transport, as the [Express](./express/README.md#clerkinstrumenthandlerhandler-options) and [Hono](./hono/README.md#clerkinstrumenthandlerhandler-options) references describe.
+
+`clerkInstrumentHandler` reports MCP activity to Clerk by default, which the deprecated functions never did: pass `reporting: false` to keep it off, as described in [Turning reporting off](#turning-reporting-off). `clerkInstrumentServer(server)` lets it see the tool calls it reports. With `reporting: false`, it reports nothing.
 
 These adapters handle the MCP protocol details and integrate with your authentication system.
 
 Unknown option keys, such as `requiredScope` instead of `requiredScopes`, throw a `Clerk error:` at setup rather than being ignored. Setting both `clerkClient` and `verifyToken` also throws: choose Clerk verification with `clerkClient` and `resourceUrl`, or your own `verifyToken`. `properties` belongs only to `protectedResourceMetadataHandler`. `onAuthFailure` is accepted by Next.js's `clerkInstrumentHandler`, the deprecated `withClerkMcpAuth`, and its `protectedResourceMetadataHandler`, which ignores it, and by the fetch entry's `clerkInstrumentHandler` and `createClerkMcpWorker`. In Hono and Express, `clerkInstrumentHandler`, `mcpAuth`, and `protectedResourceMetadataHandler` reject it with a `Clerk error:`; read the failure from `c.get('mcpAuthFailure')` or `res.locals.mcpAuthFailure` instead.
 
-Each adapter's auth entry point (`mcpAuth`, or `withClerkMcpAuth` in Next.js) verifies tokens with Clerk, or with a `verifyToken` function you pass. The result must have a finite `expiresAt`, in seconds since the epoch, and a non-empty `clientId`, or the token gets the `401` `invalid_token` challenge, with an `McpTokenVerificationError` cause whose `code` is `token-claims-missing` and whose `message` names the missing field. [MCP authorization](https://modelcontextprotocol.io/specification/2025-06-18/basic/authorization#token-handling), 2025-06-18 and later, has servers validate tokens as [OAuth 2.1 section 5.2](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-v2-1-13#section-5.2) describes, which includes checking that the token is not expired, and [RFC 9068 section 2.2](https://datatracker.ietf.org/doc/html/rfc9068#section-2.2) makes `exp` and `client_id` REQUIRED in a JWT access token. JWT libraries such as `jsonwebtoken` and `jose` check `exp` only when the token has one, so pass it through as `expiresAt`. Auth info from `toClerkAuthInfo` is treated as Clerk-verified, so it passes without an `expiresAt` or a `clientId`, since Clerk checks those itself: build it only from a request state returned by `authenticateRequest(req, { acceptsToken: 'oauth_token', audience: resourceUrl })`, using `requestState.toAuth()`, never from `auth({ acceptsToken: 'oauth_token' })` alone, a cached result, or a hand-built one. Otherwise use the built-in Clerk path, `mcpAuth({ clerkClient, resourceUrl })` (or `withClerkMcpAuth(handler, { clerkClient, resourceUrl })` in Next.js). Catch the errors your JWT library throws for a token it rejects, such as `JWTExpired` from `jose` or `TokenExpiredError` from `jsonwebtoken`, and return `undefined` or throw an `McpTokenVerificationError`, so the token gets the `401` `invalid_token` challenge, which [RFC 6750 section 3.1](https://datatracker.ietf.org/doc/html/rfc6750#section-3.1) gives an expired or invalid token, and the client can get a new one. Any other error the function throws means the token could not be verified at all: it gets a `server_error` answer, a `500` unless the error has a `429` or `5xx` `status`, and the client keeps the token (see `McpAuthError` below).
+Each adapter's `clerkInstrumentHandler` verifies tokens with Clerk, or with a `verifyToken` function you pass. The result must have a finite `expiresAt`, in seconds since the epoch, and a non-empty `clientId`, or the token gets the `401` `invalid_token` challenge, with an `McpTokenVerificationError` cause whose `code` is `token-claims-missing` and whose `message` names the missing field. [MCP authorization](https://modelcontextprotocol.io/specification/2025-06-18/basic/authorization#token-handling), 2025-06-18 and later, has servers validate tokens as [OAuth 2.1 section 5.2](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-v2-1-13#section-5.2) describes, which includes checking that the token is not expired, and [RFC 9068 section 2.2](https://datatracker.ietf.org/doc/html/rfc9068#section-2.2) makes `exp` and `client_id` REQUIRED in a JWT access token. JWT libraries such as `jsonwebtoken` and `jose` check `exp` only when the token has one, so pass it through as `expiresAt`. Auth info from `toClerkAuthInfo` is treated as Clerk-verified, so it passes without an `expiresAt` or a `clientId`, since Clerk checks those itself: build it only from a request state returned by `authenticateRequest(req, { acceptsToken: 'oauth_token', audience: resourceUrl })`, using `requestState.toAuth()`, never from `auth({ acceptsToken: 'oauth_token' })` alone, a cached result, or a hand-built one. Otherwise use the built-in Clerk path, `clerkInstrumentHandler(handler, { clerkClient, resourceUrl })`. Catch the errors your JWT library throws for a token it rejects, such as `JWTExpired` from `jose` or `TokenExpiredError` from `jsonwebtoken`, and return `undefined` or throw an `McpTokenVerificationError`, so the token gets the `401` `invalid_token` challenge, which [RFC 6750 section 3.1](https://datatracker.ietf.org/doc/html/rfc6750#section-3.1) gives an expired or invalid token, and the client can get a new one. Any other error the function throws means the token could not be verified at all: it gets a `server_error` answer, a `500` unless the error has a `429` or `5xx` `status`, and the client keeps the token (see `McpAuthError` below).
 
 #### Step-up for your own tools
 
@@ -225,12 +274,12 @@ server.registerTool(
 );
 ```
 
-- Pass `resourceMetadataUrl` on the `authInfo` you give the SDK by adding it to the same object, as `Object.assign(authInfo, { resourceMetadataUrl })`. A copy of a `toClerkAuthInfo` result, such as `{ ...authInfo, resourceMetadataUrl }`, fails `isClerkAuthInfo`, so the prebuilt tools no longer trust its Clerk identity. Without `resourceMetadataUrl`, the challenge has no `resource_metadata`. `mcpAuth` in the Express and Hono adapters and `withClerkMcpAuth` in the Next.js adapter set it for you.
+- Pass `resourceMetadataUrl` on the `authInfo` you give the SDK by adding it to the same object, as `Object.assign(authInfo, { resourceMetadataUrl })`. A copy of a `toClerkAuthInfo` result, such as `{ ...authInfo, resourceMetadataUrl }`, fails `isClerkAuthInfo`, so the prebuilt tools no longer trust its Clerk identity. Without `resourceMetadataUrl`, the challenge has no `resource_metadata`. `clerkInstrumentHandler` in each adapter set it for you.
 - The challenge lists the granted scopes followed by the missing ones. Some MCP clients request exactly the challenged scopes, so listing only the missing ones could drop access that other tools need. The SDK's own `requireScopes` helper lists the required scopes only.
-- Enable every scope your tools need for the OAuth application. Its scope settings and the user's approval decide what a token can get. `scopes_supported` in your protected resource metadata only guides what clients request: MCP clients request the scopes named in a challenge, and otherwise usually the whole `scopes_supported` list on first connection. A `401` names scopes only when your server adds them, as `mcp-handler`'s `withMcpAuth` does from its `requiredScopes`, and this package's `mcpAuth` and `withClerkMcpAuth` do from `requiredScopes` and `challengeScopes`. Listing only baseline scopes in `scopes_supported` encourages clients to request extra scopes through step-up, though a client can still request them up front. When the `401` doesn't name scopes, listing a scope there makes most clients request it on first connection, which is usually the only way clients without step-up support ask for it.
+- Enable every scope your tools need for the OAuth application. Its scope settings and the user's approval decide what a token can get. `scopes_supported` in your protected resource metadata only guides what clients request: MCP clients request the scopes named in a challenge, and otherwise usually the whole `scopes_supported` list on first connection. A `401` names scopes only when your server adds them, as `mcp-handler`'s `withMcpAuth` does from its `requiredScopes`, and this package's `clerkInstrumentHandler` does from `requiredScopes` and `challengeScopes`. Listing only baseline scopes in `scopes_supported` encourages clients to request extra scopes through step-up, though a client can still request them up front. When the `401` doesn't name scopes, listing a scope there makes most clients request it on first connection, which is usually the only way clients without step-up support ask for it.
 - The SDK sends the challenge only over HTTP (`createMcpHandler` or the Streamable HTTP transport) and for requests with auth info. Elsewhere, including stdio, the tool runs without it.
-- MCP SDK 1.x has no `scopeChallenge` option, and TypeScript rejects it there, so a tool on SDK 1.x must check its scopes itself. `streamableHttpHandler` runs whichever SDK's transport you pass it: in `@clerk/mcp-tools/hono`, pass `McpServer` and `WebStandardStreamableHTTPServerTransport` from `@modelcontextprotocol/server` 2.3.0 or later (this package's minimum for SDK 2.x), and the step-up challenge works through it. The Express handler is documented and tested with SDK 1.x's `StreamableHTTPServerTransport`.
-- List each tool's `requireAdditionalScopes` scopes in `challengeScopes` too, so the client gets one challenge for everything it needs. When a token lacks a `requiredScopes` entry, the `403` from `mcpAuth` or `withClerkMcpAuth` lists the granted scopes followed by every missing `requiredScopes` and `challengeScopes` entry, so after one reauthorization the tool's own challenge passes. Without that, the client reauthorizes for the `403`, then again for the tool. A token that lacks only `challengeScopes` entries is let through.
+- MCP SDK 1.x has no `scopeChallenge` option, and TypeScript rejects it there, so a tool on SDK 1.x must check its scopes itself. Build the server with `McpServer` from `@modelcontextprotocol/server` 2.3.0 or later (this package's minimum for SDK 2.x) and serve the handler `createMcpHandler` returns with `clerkInstrumentHandler`, and the step-up challenge works through it.
+- List each tool's `requireAdditionalScopes` scopes in `challengeScopes` too, so the client gets one challenge for everything it needs. When a token lacks a `requiredScopes` entry, the `403` from `clerkInstrumentHandler` lists the granted scopes followed by every missing `requiredScopes` and `challengeScopes` entry, so after one reauthorization the tool's own challenge passes. Without that, the client reauthorizes for the `403`, then again for the tool. A token that lacks only `challengeScopes` entries is let through.
 - `requireAdditionalScopes` throws a `Clerk error:` message when it is given no scopes or a scope that is not a valid OAuth scope token.
 - `createBrowserSessionTool` sets this option from its `requiredScopes` for you, and leaves it out when `requiredScopes` is empty.
 
@@ -252,7 +301,7 @@ const mcpAuthOptions = {
 } satisfies McpAuthOptions;
 ```
 
-Pass the same object to `mcpAuth` (`withClerkMcpAuth` in Next.js) and to `protectedResourceMetadataHandler`, which ignores `discoverable` and `publicAccess`.
+Pass the same object to `clerkInstrumentHandler` and to `protectedResourceMetadataHandler`, which ignores `discoverable` and `publicAccess`.
 
 The example uses `challengeScopes`, not `requiredScopes`. `requiredScopes` makes every request with a token need those scopes, and answers a token without them with a `403`. `challengeScopes` only adds them to the challenges, the `401` and a `403` that `requiredScopes` causes, so the first sign-in asks for them without making them a condition of every request. Use `requiredScopes` for scopes no request may go without.
 
@@ -265,13 +314,13 @@ The example uses `challengeScopes`, not `requiredScopes`. `requiredScopes` makes
 A call is open only when `publicAccess` names it. `tools`, `resources`, `prompts`, and `skills` need `discoverable`: with `discoverable: false` no client without a token can connect to reach them, so naming any of them is a TypeScript error and throws a `Clerk error:` at startup. Empty placeholders, `tools: []`, `skills: false`, and `[]` or `false` for `resources` and `prompts`, name nothing and are accepted, by TypeScript and at startup.
 
 - A request that carries a token is verified as usual, even for an open method, and a token that does not verify gets its `401`.
-- A `POST` without a token passes only when every JSON-RPC message in its body is open. A batch with one protected message, a body that is not sent as `application/json`, and a body over 1 MiB all get the `401`. In Express, `express.json()` reads the body before `mcpAuth`, so its `limit` (100kb by default) is what bounds how much a request without a token makes the server buffer: set `express.json({ limit })` to the size you accept from anonymous clients. A body over 1 MiB still gets the `401`. For a chunked body Express measures the parsed body serialized again, which differs from the bytes sent by whitespace and number formatting, so only `express.json()`'s `limit` bounds the original bytes. Unless `discoverable` is `false`, Express's `mcpAuth` needs `express.json()` mounted before it. Without it, a JSON request without a token gets the `401` challenge, and `mcpAuth` logs a one-time `Clerk warning:` naming `express.json()`. In Hono, a middleware before `mcpAuth` that reads `c.req.raw` itself has the same effect.
+- A `POST` without a token passes only when every JSON-RPC message in its body is open. A batch with one protected message, a body that is not sent as `application/json`, and a body over 1 MiB all get the `401`. In Express, `express.json()` reads the body before `clerkInstrumentHandler`, so its `limit` (100kb by default) is what bounds how much a request without a token makes the server buffer: set `express.json({ limit })` to the size you accept from anonymous clients. A body over 1 MiB still gets the `401`. For a chunked body Express measures the parsed body serialized again, which differs from the bytes sent by whitespace and number formatting, so only `express.json()`'s `limit` bounds the original bytes. Unless `discoverable` is `false`, Express's `clerkInstrumentHandler` needs `express.json()` mounted before it. Without it, a JSON request without a token gets the `401` challenge, and `clerkInstrumentHandler` logs a one-time `Clerk warning:` naming `express.json()`. In Hono, a middleware before `clerkInstrumentHandler` that reads `c.req.raw` itself has the same effect.
 - The `401` for a protected call is the usual challenge, with `resource_metadata` and the `scope` from `requiredScopes` and `challengeScopes`. It is sent before the MCP SDK runs, which is what makes a client start authorization. A tool cannot send it: the SDK turns an error from a tool into a `200` result, which no client treats as a reason to sign in.
-- A `GET` without a token gets a `405` with `Allow: POST` when the handshake is open, as it is when the server is discoverable. MCP clients open a `GET` stream once they have connected, and a `401` there would start authorization before the client reached anything protected. The `GET` has to reach `mcpAuth` for this, so route every method of the endpoint through it, as in `app.all('/mcp', ...)` in Express and Hono. In Next.js, export the wrapped handler as `GET` and `DELETE` as well as `POST`. From protocol revision 2026-07-28, clients open a `subscriptions/listen` `POST` instead, and the same condition opens it without a token, as long as every URI in its `resourceSubscriptions` is one `resources` opens. A listen that subscribes to any other resource gets the `401`.
+- A `GET` without a token gets a `405` with `Allow: POST` when the handshake is open, as it is when the server is discoverable. MCP clients open a `GET` stream once they have connected, and a `401` there would start authorization before the client reached anything protected. The `GET` has to reach `clerkInstrumentHandler` for this, so route every method of the endpoint through it, as in `app.all('/mcp', ...)` in Express and Hono. In Next.js, export the route `clerkInstrumentHandler` returns as `GET` and `DELETE` as well as `POST`. From protocol revision 2026-07-28, clients open a `subscriptions/listen` `POST` instead, and the same condition opens it without a token, as long as every URI in its `resourceSubscriptions` is one `resources` opens. A listen that subscribes to any other resource gets the `401`.
 - A `DELETE` without a token gets the `401`, as does any other request that isn't open. MCP clients send a `DELETE` only to end a session, and the stateless handlers never start one.
 - `tasks/get`, `tasks/result`, and `tasks/cancel` always need a token, even for a task that a public tool started: a task ID alone doesn't show who may read or cancel the task. A client without a token gets the `401` for them.
 - `notifications/cancelled`, `notifications/progress`, `notifications/roots/list_changed`, and every other notification but `notifications/initialized` always need a token, whatever `discoverable` and `publicAccess` open. They are not checked against the caller, so on a stateful transport of your own a client without a token that knows a session ID and a request ID could otherwise cancel another user's request or report progress on it. A client without a token that cancels a public tool call, for example when the call times out, gets the `401` and starts sign-in.
-- On a stateful transport of your own, one that issues an `Mcp-Session-Id`, set `discoverable: false`. On a discoverable server anyone can open sessions with `initialize` without a token, and each one holds server state until it times out. The `DELETE` that ends a session needs a token, and the MCP SDK client doesn't start sign-in for its `401`, so a client without a token can't end the session it opened. A client that connected without a token also keeps its `Mcp-Session-Id` after it signs in, because the SDK client retries the failed call on the same session, so a server that reads the user at `initialize` to set up per-session state sees `undefined` there and keeps it for the signed-in calls that follow. The stateless `streamableHttpHandler` never starts a session, so none of this applies to it.
+- On a stateful transport of your own, one that issues an `Mcp-Session-Id`, set `discoverable: false`. On a discoverable server anyone can open sessions with `initialize` without a token, and each one holds server state until it times out. The `DELETE` that ends a session needs a token, and the MCP SDK client doesn't start sign-in for its `401`, so a client without a token can't end the session it opened. A client that connected without a token also keeps its `Mcp-Session-Id` after it signs in, because the SDK client retries the failed call on the same session, so a server that reads the user at `initialize` to set up per-session state sees `undefined` there and keeps it for the signed-in calls that follow. The stateless handler `createMcpHandler` from `@modelcontextprotocol/server` returns never starts a session, so none of this applies to it.
 - An open list shows its whole list. On a discoverable server anyone can read the name, description, and input schema of every tool, the protected ones included, so keep secrets out of descriptions and schemas, or set `discoverable: false`.
 - A request that `publicAccess` lets through has no auth info, so a public tool cannot assume there is a user. Keep `create_browser_session` out of `publicAccess.tools`: it requires a Clerk identity, and listing it logs a one-time `Clerk warning:` at startup because calls without a token get its `not_authenticated` error instead of the `401` challenge that starts sign-in.
 - A protected tool still declares the scopes it needs with `requireAdditionalScopes`, as in [Step-up for your own tools](#step-up-for-your-own-tools), so that a token without them gets the `403` step-up.
@@ -316,7 +365,7 @@ ora treats a server that is closed to them in one of two ways, depending on what
 
 ##### Showing different tools to different callers
 
-Every caller that may send `tools/list` gets the same list: each tool your server registered. Protocol revision 2026-07-28 lets it differ by caller ("The set **MAY** vary by the authorization presented on the request — for example, returning only the tools the caller's granted scopes permit", [Tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#capabilities)), and your server decides that, not `mcpAuth`, which never sees the list.
+Every caller that may send `tools/list` gets the same list: each tool your server registered. Protocol revision 2026-07-28 lets it differ by caller ("The set **MAY** vary by the authorization presented on the request — for example, returning only the tools the caller's granted scopes permit", [Tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#capabilities)), and your server decides that, not `clerkInstrumentHandler`, which authenticates the request before the server builds the list.
 
 Hide only what the caller can never obtain, such as an admin tool from a user who is not an admin. Keep a tool listed when the caller could be given access to it:
 
@@ -324,7 +373,7 @@ Hide only what the caller can never obtain, such as an admin tool from a user wh
 - A protected tool that any signed-in user would see must stay in the list a client without a token gets, for the same reason: the `401` that asks the user to sign in answers a call to it.
 - A tool you show only to some users, such as an admin tool, is the exception. A client without a token does not say who the user is, so the recipe below leaves the tool out of its list. That keeps the tool from everyone who is not an admin, but an admin cannot reach it until they sign in for another reason and their client lists the tools again. Hide a tool from clients without a token only when you accept that.
 
-The list protects nothing by itself, so don't hide a tool by filtering the list. Don't use the SDK's `disable()` either: it refuses a call to the tool, but on a server shared between requests it hides the tool from every caller, and its "disabled" error tells a caller the tool exists. Register the tool only for the callers who may have it. `streamableHttpHandler` creates a server for each request, so build it from that request's auth info:
+The list protects nothing by itself, so don't hide a tool by filtering the list. Don't use the SDK's `disable()` either: it refuses a call to the tool, but on a server shared between requests it hides the tool from every caller, and its "disabled" error tells a caller the tool exists. Register the tool only for the callers who may have it. Create one handler for each set of tools, once, and serve each request with the one for its caller, from the auth info `clerkInstrumentHandler` passes it:
 
 ```ts
 function registerTools(server: McpServer, { admin }: { admin: boolean }) {
@@ -337,47 +386,73 @@ function registerTools(server: McpServer, { admin }: { admin: boolean }) {
   if (admin) server.registerTool('delete_project' /* ... */);
 }
 
-function createServer(authInfo: AuthInfo | undefined) {
+function createServer({ admin }: { admin: boolean }) {
   const server = new McpServer({ name: 'projects', version: '1.0.0' });
-  // `isAdmin` is your own check
-  registerTools(server, { admin: isAdmin(authInfo) });
+  clerkInstrumentServer(server);
+  registerTools(server, { admin });
   return server;
 }
 
+// `createMcpHandler` and `McpServer` from `@modelcontextprotocol/server`
+const handlers = {
+  admin: createMcpHandler(() => createServer({ admin: true })),
+  member: createMcpHandler(() => createServer({ admin: false })),
+  // Clients without a token get their own handler, so their listen streams have their own limit
+  anonymous: createMcpHandler(() => createServer({ admin: false })),
+};
+
+function roleOf(authInfo: AuthInfo | undefined) {
+  if (!authInfo) return 'anonymous';
+  // `isAdmin` is your own check
+  return isAdmin(authInfo) ? 'admin' : 'member';
+}
+
 // Hono
-app.all('/mcp', mcpAuth(mcpAuthOptions), (c) =>
-  streamableHttpHandler(
-    () => createServer(c.get('mcpAuth')),
-    WebStandardStreamableHTTPServerTransport,
-  )(c),
+app.all(
+  '/mcp',
+  clerkInstrumentHandler(
+    (request, { authInfo }) =>
+      handlers[roleOf(authInfo)].fetch(request, authInfo ? { authInfo } : {}),
+    mcpAuthOptions,
+  ),
 );
 
-// Express. `mcpAuth` sets `req.auth`, which Express's own types do not declare.
-app.all('/mcp', mcpAuth(mcpAuthOptions), (req, res) =>
-  streamableHttpHandler(
-    () => createServer((req as express.Request & { auth?: AuthInfo }).auth),
-    StreamableHTTPServerTransport,
-  )(req, res),
+// Express, with `toNodeHandler` from `@modelcontextprotocol/node`. `clerkInstrumentHandler` sets `req.auth`, which
+// Express's own types do not declare.
+const nodeHandlers = {
+  admin: toNodeHandler(handlers.admin),
+  member: toNodeHandler(handlers.member),
+  anonymous: toNodeHandler(handlers.anonymous),
+};
+app.all(
+  '/mcp',
+  clerkInstrumentHandler((req, res) => {
+    const authInfo = (req as express.Request & { auth?: AuthInfo }).auth;
+    return nodeHandlers[roleOf(authInfo)](req, res, req.body);
+  }, mcpAuthOptions),
 );
 ```
 
-In Next.js, create one `mcp-handler` handler for each set of tools, once, and choose between them from `req.auth`:
+In Next.js, do the same with `mcp-handler`'s `createMcpHandler`, whose handler reads the auth info from `req.auth`:
 
 ```ts
 const handlers = {
-  admin: createMcpHandler((server) => registerTools(server, { admin: true })),
-  member: createMcpHandler((server) => registerTools(server, { admin: false })),
-  // Clients without a token get their own handler, so their listen streams have their own limit
-  anonymous: createMcpHandler((server) => registerTools(server, { admin: false })),
+  admin: createMcpHandler((server) => {
+    clerkInstrumentServer(server);
+    registerTools(server, { admin: true });
+  }),
+  member: createMcpHandler((server) => {
+    clerkInstrumentServer(server);
+    registerTools(server, { admin: false });
+  }),
+  anonymous: createMcpHandler((server) => {
+    clerkInstrumentServer(server);
+    registerTools(server, { admin: false });
+  }),
 };
 
-function handlerFor(authInfo: AuthInfo | undefined) {
-  if (!authInfo) return handlers.anonymous;
-  return isAdmin(authInfo) ? handlers.admin : handlers.member;
-}
-
-const authedHandler = withClerkMcpAuth(
-  (req) => handlerFor((req as Request & { auth?: AuthInfo }).auth)(req),
+const route = clerkInstrumentHandler(
+  (req, { authInfo }) => handlers[roleOf(authInfo)](req),
   mcpAuthOptions,
 );
 ```
@@ -391,12 +466,11 @@ Don't create the handler inside the route handler. MCP SDK 2.x counts the `subsc
 
 #### Reporting MCP activity to Clerk
 
-With the `reporting` option of `clerkInstrumentHandler`, Clerk records each tool call your MCP server answers, for your instance's MCP analytics and audit log: the tool, the server, whether it succeeded and its error code, how long it took and how much of that the tool's handler ran, and when, with the Clerk user, OAuth client, and access token of a token Clerk verified. Tool arguments and results, and the client's IP address, `User-Agent`, and MCP session ID, are never sent. It is off by default.
+By default, `clerkInstrumentHandler` has Clerk record each tool call your MCP server answers, for your instance's MCP analytics and audit log: the tool, the server, whether it succeeded and its error code, how long it took and how much of that the tool's handler ran, and when, with the Clerk user, OAuth client, and access token ID of a token Clerk verified. Tool arguments and results, and the client's IP address, `User-Agent`, and MCP session ID, are never sent. Reporting is on unless you pass `reporting: false`: see [Turning reporting off](#turning-reporting-off).
 
 ```ts
 const mcpAuthOptions = {
   resourceUrl: 'https://mcp.example.com/mcp',
-  reporting: true,
 } satisfies McpAuthOptions;
 
 function createServer() {
@@ -407,7 +481,7 @@ function createServer() {
 }
 ```
 
-The route knows who made each request, and `clerkInstrumentServer` sees each tool call, so reporting needs both; a server missing either logs a one-time `Clerk warning:`. It also reports each `initialize` (or, on protocol revision 2026-07-28, `server/discover`) with the client's name and version, each list request with an item count on success, each resource read by the registered resource's name or URI template, never the URI asked for, and each prompt get by the prompt's name. A 2026-07-28 client that skips the optional `server/discover` is not counted as a connected client. Call `clerkInstrumentServer` before registering tools, resources, and prompts: it wraps `registerTool`, `registerResource`, and `registerPrompt`, and `tool`, `resource`, and `prompt` on MCP SDK 1.x, so that a handler that throws is reported with the error code `thrown:<ErrorClass>`, the error's class name and never its message, told apart from one that returns an `isError` result. A tool registered before the call, or whose callback is replaced with `update({ callback })`, is reported without its handler's time, and a throw from it looks like a returned error. `reporting` also takes an options object that turns off identity, picks which tools are reported, and names the server. Reports are sent to the Backend API in batches, after the response, and a failure to send them never affects an MCP request. When an `McpServer` connects, `clerkInstrumentServer` also registers the [`submit_feedback` tool](#collecting-feedback-from-agents) so agents can report problems, using the `secretKey` option or the `CLERK_SECRET_KEY` environment variable. `createClerkMcpWorker` passes its Worker `env` keys, so a Worker gets the tool only when `reporting` is on. Pass `clerkInstrumentServer(server, { tools: { feedback: false } })` to turn that off. See [Express](./express/README.md#reporting-mcp-activity), [Hono](./hono/README.md#reporting-mcp-activity), [Next.js](./next/README.md#reporting-mcp-activity), or [Fetch](./fetch/README.md#reporting-mcp-activity) for how each adapter sends the reports.
+The route knows who made each request, and `clerkInstrumentServer` sees each tool call, so reporting needs both; a server missing either logs a one-time `Clerk warning:`. It also reports each `initialize` (or, on protocol revision 2026-07-28, `server/discover`) with the client's name and version, each list request with an item count on success, each resource read by the registered resource's name or URI template, never the URI asked for, and each prompt get by the prompt's name. A 2026-07-28 client that skips the optional `server/discover` is not counted as a connected client. Call `clerkInstrumentServer` before registering tools, resources, and prompts: it wraps `registerTool`, `registerResource`, and `registerPrompt`, and `tool`, `resource`, and `prompt` on MCP SDK 1.x, so that a handler that throws is reported with the error code `thrown:<ErrorClass>`, the error's class name and never its message, told apart from one that returns an `isError` result. A tool registered before the call, or whose callback is replaced with `update({ callback })`, is reported without its handler's time, and a throw from it looks like a returned error. `reporting` also takes an options object that turns off identity, picks which tools are reported, and names the server. Reports are sent to the Backend API in batches, after the response, and a failure to send them never affects an MCP request. When an `McpServer` connects, `clerkInstrumentServer` also registers the [`submit_feedback` tool](#collecting-feedback-from-agents) so agents can report problems, using the `secretKey` option or the `CLERK_SECRET_KEY` environment variable. `createClerkMcpWorker` passes its Worker `env` keys, so a Worker gets the tool unless its `reporting` is `false`. Pass `clerkInstrumentServer(server, { tools: { feedback: false } })` to turn that off. See [Express](./express/README.md#reporting-mcp-activity), [Hono](./hono/README.md#reporting-mcp-activity), [Next.js](./next/README.md#reporting-mcp-activity), or [Fetch](./fetch/README.md#reporting-mcp-activity) for how each adapter sends the reports.
 
 Every reported event includes `traceId` and `traceIdSource`. The SDK selects the first valid context: an active OpenTelemetry span (when the app uses the optional `@opentelemetry/api` peer), the JSON-RPC message's [`params._meta.traceparent`](https://modelcontextprotocol.io/specification/2026-07-28/basic#meta), then the HTTP [`traceparent`](https://www.w3.org/TR/trace-context/#traceparent-header) header. These sources are reported as `"caller"`. If none is valid, the SDK generates random nonzero W3C version 00 IDs with flags `00` and reports `"generated"`. An auth rejection only considers the first message's metadata from the body already read for reporting.
 
@@ -419,11 +493,27 @@ On Cloudflare Workers, the accessor needs `AsyncLocalStorage`: enable the [`node
 
 With `reporting` on, `clerkInstrumentHandler` also reports each request it answers with a `401` or `403` challenge or a `421`: the reason, the status, the verifier's code for a rejected token, and the JSON-RPC method and tool name, read from a copy of the body. Only a `403`, whose token Clerk verified, carries the user, OAuth client, access token, and organization IDs. Reporting never retries. After a `429`, or a `503` with `Retry-After`, the SDK stops sending until the time `Retry-After` gives (60 seconds when there is none it can read, and an hour at most), and after a `403` for 5 minutes. Events still waiting or arriving in that time are dropped, not sent late.
 
+##### Turning reporting off
+
+Reporting is on by default. To turn it off, add `reporting: false` to the options of `clerkInstrumentHandler`, or of `createClerkMcpWorker` on Cloudflare Workers, keeping the others. No MCP activity is then reported to Clerk, and your instance's MCP analytics and audit log show no activity from that server:
+
+```ts
+clerkInstrumentHandler(handler, { ...mcpAuthOptions, reporting: false });
+```
+
+Pass `reporting: false` in your own tests too, so test runs don't send activity to Clerk.
+
+- `reporting: false` turns off every report: tool calls, the `initialize`, list, resource read, and prompt get requests, and auth failures. `clerkInstrumentServer` still registers the [`submit_feedback` tool](#collecting-feedback-from-agents), which is separate: pass `clerkInstrumentServer(server, { tools: { feedback: false } })` to leave it out too.
+- To keep reporting but send less, pass an options object instead: `reporting: { identity: false }` leaves out the user, OAuth client, access token, and organization IDs, and `reporting: { tools: (name) => name !== 'healthcheck' }` leaves out the calls to the tools it returns `false` for.
+- Reports carry the user, OAuth client, access token, and organization IDs of each token Clerk verified, and go to the instance of the reporting key: `reporting.secretKey`, or else `CLERK_SECRET_KEY`. The [`submit_feedback` tool](#collecting-feedback-from-agents) sends the same IDs with its own key: `clerkInstrumentServer`'s `secretKey` option, or else `CLERK_SECRET_KEY` (the Worker's, with `createClerkMcpWorker`). If your server can verify tokens for a different instance than the reporting key's, for example with a `clerkClient` for another instance or `clerkMiddleware` choosing the instance per request, pass `reporting: { identity: false }`. If it can for a different instance than the feedback key's, pass `clerkInstrumentServer(server, { tools: false })`, or `tools: false` to `createClerkMcpWorker`.
+- A server without a Clerk secret key, from `reporting.secretKey` or the `CLERK_SECRET_KEY` environment variable, can't report. It logs a one-time `Clerk warning:` until it has a key or sets `reporting: false`, as a server that verifies tokens with its own `verifyToken` may want to.
+- The deprecated `mcpAuth`, `withClerkMcpAuth`, and `streamableHttpHandler` never report.
+
 #### Collecting feedback from agents
 
 Agents that use your MCP server sometimes get blocked, need a workaround, or find a tool confusing. `submitFeedbackTool` from `@clerk/mcp-tools/tools` adds a `submit_feedback` tool that agents can call to report it. Reports are stored on your Clerk instance and shown on the instance's **Feedback** tab in the Clerk Dashboard.
 
-If you call `clerkInstrumentServer(server)`, you already have the tool: it registers `submit_feedback` when the server connects, named after the server, as long as it has a secret key (the `secretKey` option, or else the `CLERK_SECRET_KEY` environment variable), the server is an `McpServer`, and the server has no tool of that name. Without a key it logs one `Clerk warning:` and skips the tool; a blank `secretKey` counts as none, so the environment variable is used, and turning the tool off logs nothing. The `/server`, `/express`, `/hono`, `/next`, and `/fetch` entrypoints import the tool at module load. Zod (^4.2.0) is installed automatically as a runtime dependency; its schemas work with both supported MCP SDK majors. `apiUrl` and `CLERK_API_URL` work the same way. A `submit_feedback` you register yourself, before or after `clerkInstrumentServer`, is used instead. Pass `clerkInstrumentServer(server, { tools: { feedback: false } })` to leave the tool out, or `{ tools: false }` to register no automatic tools. `createClerkMcpWorker` passes the `CLERK_SECRET_KEY` and `CLERK_API_URL` of its Worker `env`, so a Worker gets the tool without `nodejs_compat`, but only when its `reporting` is on. Pass `tools: false` or `tools: { feedback: false }` to `createClerkMcpWorker` to keep reporting without adding the tool. Worker feedback does not inherit `reporting.secretKey` or `reporting.apiUrl`. A Worker that uses `clerkInstrumentServer` itself passes `secretKey`. To set the tool up yourself, for example with a `server` label, register it as below.
+If you call `clerkInstrumentServer(server)`, you already have the tool: it registers `submit_feedback` when the server connects, named after the server, as long as it has a secret key (the `secretKey` option, or else the `CLERK_SECRET_KEY` environment variable), the server is an `McpServer`, and the server has no tool of that name. Without a key it logs one `Clerk warning:` and skips the tool; a blank `secretKey` counts as none, so the environment variable is used, and turning the tool off logs nothing. The `/server`, `/express`, `/hono`, `/next`, and `/fetch` entrypoints import the tool at module load. Zod (^4.2.0) is installed automatically as a runtime dependency; its schemas work with both supported MCP SDK majors. `apiUrl` and `CLERK_API_URL` work the same way. A `submit_feedback` you register yourself, before or after `clerkInstrumentServer`, is used instead. Pass `clerkInstrumentServer(server, { tools: { feedback: false } })` to leave the tool out, or `{ tools: false }` to register no automatic tools. `createClerkMcpWorker` passes the `CLERK_SECRET_KEY` and `CLERK_API_URL` of its Worker `env`, so a Worker gets the tool without `nodejs_compat`, unless its `reporting` is `false`. Pass `tools: false` or `tools: { feedback: false }` to `createClerkMcpWorker` to keep reporting without adding the tool. Worker feedback does not inherit `reporting.secretKey` or `reporting.apiUrl`. A Worker that uses `clerkInstrumentServer` itself passes `secretKey`. To set the tool up yourself, for example with a `server` label, register it as below.
 
 ```ts
 import { submitFeedbackTool } from '@clerk/mcp-tools/tools';
@@ -444,7 +534,7 @@ The tool works with both major versions of the MCP SDK: `@modelcontextprotocol/s
 - To prompt agents further, import `SUBMIT_FEEDBACK_INSTRUCTIONS` from `@clerk/mcp-tools/tools` and add it to your server's `instructions`: `new McpServer({ name, version }, { instructions: SUBMIT_FEEDBACK_INSTRUCTIONS })`.
 - Each report names your server as its source: the request's host by default, or pass `server: { name, version }` to label it yourself.
 - Each report names the agent from the client info its MCP client sends with the request, or otherwise from the HTTP `User-Agent` header. Generic HTTP libraries and browsers (such as `node` or `Mozilla`) aren't used as names, and clients that identify themselves only when they connect (common over stdio) appear without a name.
-- When the request's auth info came from `toClerkAuthInfo` (for example through `mcpAuth` in the Express and Hono adapters or `withClerkMcpAuth` from `@clerk/mcp-tools/next`, without `verifyToken`), the signed-in user's ID and the OAuth client ID are attached to each report. `toClerkAuthInfo` marks its result with `extra.verifiedBy: 'clerk'` (check it with `isClerkAuthInfo` from `@clerk/mcp-tools/server`); the guard also requires private object provenance, which the adapters preserve when attaching metadata. A forged marker or a copy made outside the library fails the guard, so identity from such objects is not sent.
+- When the request's auth info came from `toClerkAuthInfo` (for example through `clerkInstrumentHandler` in any adapter, without `verifyToken`), the signed-in user's ID and the OAuth client ID are attached to each report. `toClerkAuthInfo` marks its result with `extra.verifiedBy: 'clerk'` (check it with `isClerkAuthInfo` from `@clerk/mcp-tools/server`); the guard also requires private object provenance, which the adapters preserve when attaching metadata. A forged marker or a copy made outside the library fails the guard, so identity from such objects is not sent.
 - Agents file reports without asking the user first. A report contains the agent's summary of what the user asked for, the tool calls it made, and any errors, and is linked to the user's ID when one is attached. Cover this in the privacy information you give your users.
 - Clerk removes secrets it detects in reports and accepts up to 100 reports per instance per hour.
 - On a public MCP endpoint without authentication, anyone can call this tool, submit misleading reports, and exhaust the instance's 100-report-per-hour limit. Protect it with authentication or other access controls where possible.
@@ -456,9 +546,9 @@ The tool works with both major versions of the MCP SDK: `@modelcontextprotocol/s
 
 When an agent drives a browser for your user and lands on your app's sign-in page, `createBrowserSessionTool` from `@clerk/mcp-tools/tools` lets it get a one-time link that opens your app already signed in as that user. The `create_browser_session` tool takes the user from the verified MCP access token, never from tool input.
 
-The link starts a session as the user, so the access token check in front of this tool must be strict: the token's audience must be your MCP server's resource URL. `withClerkMcpAuth` from `@clerk/mcp-tools/next` and `mcpAuth` in the Express and Hono adapters check it against their `resourceUrl`. Here is a Next.js setup on the `withClerkMcpAuth` route from the [Next.js guide](./next/README.md#building-an-mcp-server), with `mcp-handler` 2.x on `@modelcontextprotocol/server` 2.3.0 or later, this package's minimum for SDK 2.x; step-up challenges need 2.1 or later.
+The link starts a session as the user, so the access token check in front of this tool must be strict: the token's audience must be your MCP server's resource URL. `clerkInstrumentHandler` in each adapter checks it against its `resourceUrl`. Here is a Next.js setup on the `clerkInstrumentHandler` route from the [Next.js guide](./next/README.md#building-an-mcp-server), with `mcp-handler` 2.x on `@modelcontextprotocol/server` 2.3.0 or later, this package's minimum for SDK 2.x; step-up challenges need 2.1 or later.
 
-First, serve the protected resource metadata at the path form of the MCP endpoint, with the same `resourceUrl` the route passes to `withClerkMcpAuth`. The metadata's `resource` is that URL. MCP clients send that `resource` when they request a token, and Clerk puts it in the token's `aud`, so the two must match. A metadata route at the root `/.well-known/oauth-protected-resource` advertises only the origin, and every token would then fail the audience check. Enable the scopes the tool requires for the OAuth application. List them in `scopes_supported` too: a client without step-up support requests that list on its first connection, so that is the only way it asks for them. See [Step-up for your own tools](#step-up-for-your-own-tools):
+First, serve the protected resource metadata at the path form of the MCP endpoint, with the same `resourceUrl` the route passes to `clerkInstrumentHandler`. The metadata's `resource` is that URL. MCP clients send that `resource` when they request a token, and Clerk puts it in the token's `aud`, so the two must match. A metadata route at the root `/.well-known/oauth-protected-resource` advertises only the origin, and every token would then fail the audience check. Enable the scopes the tool requires for the OAuth application. List them in `scopes_supported` too: a client without step-up support requests that list on its first connection, so that is the only way it asks for them. See [Step-up for your own tools](#step-up-for-your-own-tools):
 
 ```ts
 // app/.well-known/oauth-protected-resource/mcp/route.ts
@@ -478,7 +568,7 @@ Then the MCP route. `createBrowserSessionTool` sets the SDK's `scopeChallenge` r
 
 ```ts
 // app/mcp/route.ts
-import { withClerkMcpAuth } from '@clerk/mcp-tools/next';
+import { clerkInstrumentHandler, clerkInstrumentServer } from '@clerk/mcp-tools/next';
 import { browserSessionInstructions, createBrowserSessionTool } from '@clerk/mcp-tools/tools';
 import { createMcpHandler } from 'mcp-handler';
 
@@ -496,24 +586,25 @@ const browserSessionTool = createBrowserSessionTool({
 
 const handler = createMcpHandler(
   (server) => {
+    clerkInstrumentServer(server);
     server.registerTool(...browserSessionTool);
     // ...register your own tools
   },
   { instructions: browserSessionInstructions(APP_URL) },
 );
 
-// Tokens must carry this URL in their `aud` claim. `withClerkMcpAuth` also sets the `resourceMetadataUrl` the step-up
-// challenge needs.
-const authedHandler = withClerkMcpAuth(handler, { resourceUrl: 'https://app.example.com/mcp' });
+// Tokens must carry this URL in their `aud` claim. `clerkInstrumentHandler` also sets the `resourceMetadataUrl` the
+// step-up challenge needs.
+const route = clerkInstrumentHandler(handler, { resourceUrl: 'https://app.example.com/mcp' });
 
-export { authedHandler as GET, authedHandler as POST, authedHandler as DELETE };
+export { route as GET, route as POST, route as DELETE };
 ```
 
 - Pass `browserSessionInstructions(destinationUrl)` as the server `instructions`. Some MCP clients, such as Codex, show agents only the server instructions until the agent searches for a tool, so without them an agent may open your app in a browser and stop at the sign-in page.
-- Check the audience. Without an `audience` check, any OAuth access token that your Clerk instance issued, to any OAuth application and for any purpose, can call this tool. Your Clerk instance must issue the `aud` claim in its OAuth access tokens. Clerk turns it on when you add your first MCP server to the instance in the Clerk Dashboard. The client must send `resource` matching `resourceUrl` when requesting a token. The first Clerk audience rejection (missing, invalid, or mismatched `aud`) logs a `Clerk warning:` once per auth middleware instance, explaining the Dashboard setup, `resource`, and backend minimum without logging the token or its claims. See [Build an MCP server](https://clerk.com/docs/guides/ai/mcp/build-mcp-server). Require `@clerk/backend` 3.19.0 (`@clerk/nextjs` 7.9.5, `@clerk/express` 2.1.70) or later (see [clerk/javascript#9724](https://github.com/clerk/javascript/pull/9724)). Before those versions, a JWT access token without an `aud` claim and an opaque OAuth access token both pass the `audience` check, and only a JWT with a different `aud` is rejected. `mcpAuth` in the Express and Hono adapters and `withClerkMcpAuth` in the Next.js adapter, without `verifyToken`, check the audience against their `resourceUrl` option. To confirm that the check works, send a token that was issued to another OAuth application of the same instance, or for another resource: the MCP route must answer `401`.
-- If you verify tokens yourself instead of with `withClerkMcpAuth` or `mcpAuth`, call `authenticateRequest(req, { acceptsToken: 'oauth_token', audience: resourceUrl })` with your resource URL and convert the request state's auth object with `toClerkAuthInfo(requestState.toAuth(), token)`. Set the tool's `requiredScopes` to the OAuth scopes the access token must carry. `requiredScopes` is required. `[]` is accepted, but then every token that passes the audience check can create a link.
+- Check the audience. Without an `audience` check, any OAuth access token that your Clerk instance issued, to any OAuth application and for any purpose, can call this tool. Your Clerk instance must issue the `aud` claim in its OAuth access tokens. Clerk turns it on when you add your first MCP server to the instance in the Clerk Dashboard. The client must send `resource` matching `resourceUrl` when requesting a token. The first Clerk audience rejection (missing, invalid, or mismatched `aud`) logs a `Clerk warning:` once per auth middleware instance, explaining the Dashboard setup, `resource`, and backend minimum without logging the token or its claims. See [Build an MCP server](https://clerk.com/docs/guides/ai/mcp/build-mcp-server). Require `@clerk/backend` 3.19.0 (`@clerk/nextjs` 7.9.5, `@clerk/express` 2.1.70) or later (see [clerk/javascript#9724](https://github.com/clerk/javascript/pull/9724)). Before those versions, a JWT access token without an `aud` claim and an opaque OAuth access token both pass the `audience` check, and only a JWT with a different `aud` is rejected. `clerkInstrumentHandler` in each adapter, without `verifyToken`, check the audience against their `resourceUrl` option. To confirm that the check works, send a token that was issued to another OAuth application of the same instance, or for another resource: the MCP route must answer `401`.
+- If you verify tokens yourself instead of with `clerkInstrumentHandler`, call `authenticateRequest(req, { acceptsToken: 'oauth_token', audience: resourceUrl })` with your resource URL and convert the request state's auth object with `toClerkAuthInfo(requestState.toAuth(), token)`. Set the tool's `requiredScopes` to the OAuth scopes the access token must carry. `requiredScopes` is required. `[]` is accepted, but then every token that passes the audience check can create a link.
 - Require a dedicated scope for this tool, such as a custom scope named `browser_session`, not a scope that nearly every client gets, such as `profile` or `email`. The link signs a browser in to your app as the user, so the scope is how the user approves that for a given MCP client. With a common scope, every MCP client the user connects can open your app as them. `restricted` does not narrow this for your own backend: only Clerk's Frontend API enforces it, and your backend sees an ordinary signed-in session unless it checks for an agent session itself. Create the scope as a custom OAuth scope on your Clerk instance, enable it for the OAuth applications that may use the tool, and keep it out of the scopes that clients get by default, so a client gets it only when the user approves it, for example through the step-up challenge.
-- Step-up authorization (a `403` challenge that makes the MCP client ask the user to approve more scopes) needs `@modelcontextprotocol/server` 2.3.0 or later. The tool sets the SDK's `scopeChallenge` registration option, and `resourceMetadataUrl` must be on `authInfo`, as `withClerkMcpAuth` sets it; without it the challenge has no `resource_metadata`. The challenge asks for the token's granted scopes plus the missing ones, so the new grant does not drop access that other tools need. The SDK's own `requireScopes` helper challenges for the listed scopes only.
+- Step-up authorization (a `403` challenge that makes the MCP client ask the user to approve more scopes) needs `@modelcontextprotocol/server` 2.3.0 or later. The tool sets the SDK's `scopeChallenge` registration option, and `resourceMetadataUrl` must be on `authInfo`, as `clerkInstrumentHandler` sets it; without it the challenge has no `resource_metadata`. The challenge asks for the token's granted scopes plus the missing ones, so the new grant does not drop access that other tools need. The SDK's own `requireScopes` helper challenges for the listed scopes only.
 - On `@modelcontextprotocol/sdk` 1.x and `@modelcontextprotocol/server` versions before 2.1 the tool still registers and works, but there is no step-up. On `@modelcontextprotocol/server` versions before 2.1 the tool also logs a one-time `Clerk warning:`. A token without the required scopes gets the tool's own error, which tells the agent to ask the user to reconnect the MCP server and approve those scopes. The tool refuses before it calls Clerk. `createBrowserSessionTool` also throws a `Clerk error:` message when a scope is not a valid OAuth scope token or looks like a Clerk key (`sk_...`, `pk_...`).
 - Your MCP server and your app must use the same Clerk instance. `secretKey` is that instance's secret key (`sk_...`), and `destinationUrl` must be on a domain of that instance.
 - The agent can pass an absolute `path` such as `/settings` (with optional query and hash). It replaces the path of `destinationUrl`, and the tool refuses anything that would leave the app.
@@ -1061,7 +1152,7 @@ The above examples are more of a _guide_ for how to implement the tools, but for
     ```
 
 - `clerkInstrumentServer`
-  - **Description:** Lets the `clerkInstrumentHandler` that serves an MCP server see its tool calls, to report them when its `reporting` option is on. Call it once on each server where it is created, before it connects: in the factory you give `createMcpHandler` from `@modelcontextprotocol/server`, or in the callback of `createMcpHandler` from `mcp-handler`. It replaces `connect` on that server object only, then wraps the `onmessage` and `send` of each transport it connects to, so it works the same on MCP SDK 1.x and 2.x. A second call on the same server does nothing. It also registers the `submit_feedback` tool when an `McpServer` connects, unless you pass `{ tools: { feedback: false } }` or `{ tools: false }`. See [Reporting MCP activity to Clerk](#reporting-mcp-activity-to-clerk).
+  - **Description:** Lets the `clerkInstrumentHandler` that serves an MCP server see its tool calls, to report them unless its `reporting` option is `false`. Call it once on each server where it is created, before it connects: in the factory you give `createMcpHandler` from `@modelcontextprotocol/server`, or in the callback of `createMcpHandler` from `mcp-handler`. It replaces `connect` on that server object only, then wraps the `onmessage` and `send` of each transport it connects to, so it works the same on MCP SDK 1.x and 2.x. A second call on the same server does nothing. It also registers the `submit_feedback` tool when an `McpServer` connects, unless you pass `{ tools: { feedback: false } }` or `{ tools: false }`. See [Reporting MCP activity to Clerk](#reporting-mcp-activity-to-clerk).
   - **Params:** `server`, an MCP SDK `McpServer` or low-level `Server`; and `options` (`ClerkInstrumentServerOptions`), optional. `options.secretKey` and `options.apiUrl` default to `CLERK_SECRET_KEY` and `CLERK_API_URL`. `options.tools` is `false` (no automatic tools) or `{ feedback?: boolean }`; `{ feedback: false }` skips the `submit_feedback` tool that `clerkInstrumentServer` otherwise registers on an `McpServer` when it connects, if there is a secret key (without a non-blank `secretKey` or `CLERK_SECRET_KEY`, it logs one `Clerk warning:`) and the server has no tool of that name. See [Collecting feedback from agents](#collecting-feedback-from-agents).
   - **Returns:** the same server
 
@@ -1085,7 +1176,7 @@ The above examples are more of a _guide_ for how to implement the tools, but for
   - **Returns:** `ClerkAuthInfo | undefined`, `undefined` when there is no token or Clerk did not authenticate it
 
 - `matchResourceUrl`
-  - **Description:** The URL from a `resourceUrl` option that a request is for: `resourceUrl` itself when it is one URL, or the listed URL with the request's origin. It is the rule `mcpAuth`, `withClerkMcpAuth`, and `protectedResourceMetadataHandler` apply, so a metadata route of your own can keep its `resource` identical to the URL they check. Answer `421` when it returns `undefined`.
+  - **Description:** The URL from a `resourceUrl` option that a request is for: `resourceUrl` itself when it is one URL, or the listed URL with the request's origin. It is the rule `clerkInstrumentHandler` and `protectedResourceMetadataHandler` apply, so a metadata route of your own can keep its `resource` identical to the URL they check. Answer `421` when it returns `undefined`.
   - **Params:** `resourceUrl: string | readonly string[]` (the `McpResourceUrl` type), `requestUrl: string | URL`
   - **Returns:** `string | undefined`
 
@@ -1100,13 +1191,13 @@ The above examples are more of a _guide_ for how to implement the tools, but for
   - **Returns:** `AICatalog`
 
 - `McpAuthError`
-  - **Description:** The error `mcpAuth` and `withClerkMcpAuth` raise when the token could not be verified at all, for example when `verifyToken` throws or Clerk is unreachable, so the client keeps its token instead of getting a challenge. `reason` is `'verification_failed'`, `cause` is the verifier's error, and `status` is the `429` or `5xx` status Clerk's Backend API answered with, or `undefined`. Express and Next.js answer `{"error":"server_error"}` with that status, or `500`, and log the error with `console.error`. Hono throws it to `app.onError`, whose default handler answers and logs the same way.
+  - **Description:** The error `clerkInstrumentHandler` raises when the token could not be verified at all, for example when `verifyToken` throws or Clerk is unreachable, so the client keeps its token instead of getting a challenge. `reason` is `'verification_failed'`, `cause` is the verifier's error, and `status` is the `429` or `5xx` status Clerk's Backend API answered with, or `undefined`. Express and Next.js answer `{"error":"server_error"}` with that status, or `500`, and log the error with `console.error`. Hono throws it to `app.onError`, whose default handler answers and logs the same way.
 
 - `McpTokenVerificationError`
   - **Description:** What a verifier reported for a token it did not accept. Clerk verification creates one from Clerk's `reason` (its `code`, such as `token-invalid`) and `message`, and it is the `cause` of an `invalid_token` failure (`McpAuthFailure`) or of an `McpAuthError`. A `verifyToken` function can throw one to reject a token with its own code. It is never sent to the client.
   - **Params:** `new McpTokenVerificationError(code: string, message: string, options?: { status?: number })`
 
-- Types: `McpResourceUrl` (one URL or a list), `PublicAccess` (the `publicAccess` option, see [Public access](#public-access-sign-in-only-when-needed)), `McpPublicMethod`, and `McpAuthFailure` (why `mcpAuth` answered a request itself, with its `reason` and, for `invalid_token`, the `cause`).
+- Types: `McpResourceUrl` (one URL or a list), `PublicAccess` (the `publicAccess` option, see [Public access](#public-access-sign-in-only-when-needed)), `McpPublicMethod`, and `McpAuthFailure` (why `clerkInstrumentHandler` answered a request itself, with its `reason` and, for `invalid_token`, the `cause`).
 
 - `metadataCorsHeaders`
   - **Description:** Pre-configured CORS headers for OAuth metadata endpoints. These headers allow cross-origin requests to your OAuth metadata endpoints, which is necessary for web-based MCP clients.

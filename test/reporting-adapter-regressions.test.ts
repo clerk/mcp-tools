@@ -21,7 +21,7 @@ test('Hono clears upstream request auth for a public call even with reporting of
           contextHasAuth: authInfo !== undefined,
           requestHasAuth: Reflect.get(request, 'auth') !== undefined,
         }),
-      { verifyToken: async () => undefined, publicAccess: { tools: ['ping'] } },
+      { verifyToken: async () => undefined, publicAccess: { tools: ['ping'] }, reporting: false },
     ),
   );
   const request = new Request(url, {

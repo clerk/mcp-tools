@@ -766,18 +766,20 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
   });
 
   test.each([
-    { reporting: true, tools: ['whoami', 'submit_feedback'] },
-    { reporting: false, tools: ['whoami'] },
+    { reporting: 'on', tools: ['whoami', 'submit_feedback'] },
+    { reporting: 'left out', tools: ['whoami', 'submit_feedback'] },
+    { reporting: 'false', tools: ['whoami'] },
   ])(
-    'lists submit_feedback, built from the Worker env keys, only with reporting on (reporting: $reporting)',
+    'lists submit_feedback, built from the Worker env keys, only with reporting on (reporting $reporting)',
     async ({ reporting, tools }) => {
       vi.stubEnv('CLERK_SECRET_KEY', '');
       const worker = createClerkMcpWorker({
         resourceUrl,
         server: greetingServer,
-        reporting: reporting
-          ? { fetch: vi.fn<typeof fetch>(async () => new Response(null)) }
-          : false,
+        ...(reporting === 'on' && {
+          reporting: { fetch: vi.fn<typeof fetch>(async () => new Response(null)) },
+        }),
+        ...(reporting === 'false' && { reporting: false }),
       });
 
       const res = await worker.fetch(modernRequest(accessToken(), 'tools/list'), workerEnv, ctx);
@@ -786,6 +788,60 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
       expect(message.error).toBeUndefined();
       expect(message.result.tools.map((tool: { name: string }) => tool.name)).toEqual(tools);
       vi.unstubAllEnvs();
+    },
+  );
+
+  // A Secrets Store binding is an object with `get()`, so a custom verifier's Worker can have one under this name
+  test('serves a Worker whose CLERK_SECRET_KEY binding is not a string, warning that it cannot report', async () => {
+    vi.stubEnv('CLERK_SECRET_KEY', '');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // The no-key warnings are logged once per module, so a fresh module logs them whatever ran before
+    vi.resetModules();
+    const fresh = await import('./index');
+    const worker = fresh.createClerkMcpWorker({
+      resourceUrl,
+      server: greetingServer,
+      verifyToken: (token) => ({
+        token,
+        clientId: 'client_123',
+        scopes: [],
+        expiresAt: Date.now() / 1000 + 60,
+        extra: { userId: 'user_123' },
+      }),
+    });
+    const env = { ...workerEnv, CLERK_SECRET_KEY: { get: async () => 'sk_test_store' } };
+
+    const res = await worker.fetch(
+      modernRequest('t', 'tools/list'),
+      env as unknown as typeof workerEnv,
+      ctx,
+    );
+
+    const message = await rpcMessage(res);
+    expect(message.error).toBeUndefined();
+    expect(message.result.tools.map((tool: { name: string }) => tool.name)).toEqual(['whoami']);
+    const warnings = warn.mock.calls.flat().join('\n');
+    expect(warnings).toContain('no CLERK_SECRET_KEY secret with a string value');
+    expect(warnings).toContain('needs the CLERK_SECRET_KEY environment variable');
+    expect(warnings).toContain('Set the Secret Key as a Worker secret with a string value');
+    vi.unstubAllEnvs();
+  });
+
+  // A misspelled key would otherwise leave submit_feedback on, so it fails at setup like other options
+  test.each([{ submit_feedback: false }, { feedback: 'no' }, true, []])(
+    'refuses tools: %j at setup',
+    (tools) => {
+      const options = { resourceUrl, server: greetingServer, tools } as unknown as Parameters<
+        typeof createClerkMcpWorker
+      >[0];
+      expect(() => createClerkMcpWorker(options)).toThrow(
+        'Clerk error: tools must be false or an object with an optional boolean feedback flag',
+      );
+      expect(() =>
+        clerkInstrumentServer(new McpServer({ name: 'test', version: '1.0.0' }), {
+          tools,
+        } as unknown as Parameters<typeof clerkInstrumentServer>[1]),
+      ).toThrow('Clerk error: tools must be false');
     },
   );
 
@@ -1104,6 +1160,39 @@ describe('createClerkMcpWorker from @clerk/mcp-tools/fetch', () => {
     expect(tooLarge.status).toBe(413);
     expect(streamed.status).toBe(200);
     expect(streamed.headers.get('content-type')).toContain('text/event-stream');
+  });
+
+  // MCP SDK 2.x answers a listen request from the capabilities the server has before it connects, so the tool has to
+  // be there by then, or a server whose only tool is submit_feedback would never announce tools it adds later
+  test('acknowledges tool list changes for a server whose only tool is submit_feedback', async () => {
+    const worker = createClerkMcpWorker({
+      resourceUrl,
+      server: () => new McpServer({ name: 'empty', version: '1.0.0' }),
+    });
+    const abort = new AbortController();
+    const response = await worker.fetch(
+      new Request(
+        modernRequest(accessToken(), 'subscriptions/listen', {
+          notifications: { toolsListChanged: true },
+        }),
+        {
+          signal: abort.signal,
+        },
+      ),
+      workerEnv,
+      ctx,
+    );
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    let text = '';
+    while (!text.includes('notifications')) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      text += new TextDecoder().decode(value);
+    }
+    abort.abort();
+    await reader.cancel();
+    expect(text).toContain('"toolsListChanged":true');
   });
 
   test('publishes notify events on the bus passed in handlerOptions, before any request too', () => {

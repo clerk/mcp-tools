@@ -232,7 +232,7 @@ function validateHandlerOptions(options: ClerkMcpHandlerOptions | undefined) {
  * `Mcp-Protocol-Version`. Tokens travel in the `Authorization` header, never in cookies, so no origin gains access it
  * would not have with the token.
  *
- * With `reporting`, it passes each server the factory returns to `clerkInstrumentServer`, and reports its MCP activity
+ * Unless `reporting` is `false`, it passes each server the factory returns to `clerkInstrumentServer`, and reports its MCP activity
  * and each 401, 403 or 421 as `clerkInstrumentHandler` does. Its tools, resources and prompts report how long their
  * handlers ran, and a handler that threw as a throw, although the factory registered them before the call. It also
  * registers the `submit_feedback` tool on each server, with the `CLERK_SECRET_KEY` and `CLERK_API_URL` of the Worker
@@ -251,7 +251,6 @@ function validateHandlerOptions(options: ClerkMcpHandlerOptions | undefined) {
  *
  * export default createClerkMcpWorker<ClerkEnv>({
  *   resourceUrl: 'https://mcp.example.com/mcp',
- *   reporting: true,
  *   server: ({ authInfo, env }) => {
  *     const server = new McpServer({ name: 'my-server', version: '1.0.0' });
  *     // Register tools that read `authInfo` and `env`

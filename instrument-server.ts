@@ -74,13 +74,18 @@ type RegisteredFeedbackTool = { remove?: () => void };
 
 let warnedNoFeedbackKey = false;
 // The servers `submit_feedback` was already attempted on, so it happens at most once per server
+// The secretKey and apiUrl each server was instrumented with, for registering submit_feedback
+const feedbackOptions = new WeakMap<
+  object,
+  Pick<ClerkInstrumentServerOptions, 'secretKey' | 'apiUrl'>
+>();
 const feedbackAttempted = new WeakSet<object>();
 // The tool `clerkInstrumentServer` registered, so one the app registers later replaces it
 const autoRegisteredFeedback = new WeakMap<object, RegisteredFeedbackTool>();
 
 /**
  * Lets Clerk see the tool calls and other requests of an MCP server that `clerkInstrumentHandler` serves, to report
- * them when its `reporting` option is on. Call it once on each server where it is created, before the server
+ * them unless its `reporting` option is `false`. Call it once on each server where it is created, before the server
  * connects: in the factory you give the MCP SDK's `createMcpHandler`, or in the callback of `createMcpHandler` from
  * `mcp-handler`. A second call on the same server does nothing.
  *
@@ -138,13 +143,12 @@ export function clerkInstrumentServer<Server extends InstrumentableMcpServer>(
   if (apiUrl !== undefined && typeof apiUrl !== 'string')
     throw new TypeError('Clerk error: apiUrl must be a string');
   feedbackEnabledForServer.set(server, isFeedbackEnabled(tools));
+  feedbackOptions.set(server, { secretKey, apiUrl });
 
   (server as unknown as { connect: (...args: unknown[]) => Promise<unknown> }).connect =
     async function (this: unknown, transport: unknown, ...rest: unknown[]) {
       const preparation = prepareMcpTraceContext();
-      if (feedbackEnabledForServer.get(server)) {
-        registerFeedback(server, { secretKey, apiUrl });
-      }
+      if (feedbackEnabledForServer.get(server)) registerFeedback(server);
       const target = transport as Partial<ObservableTransport> | null;
       const start = target?.start;
       let connectionTransport = transport;
@@ -197,6 +201,8 @@ export function isFeedbackEnabled(tools: ClerkInstrumentServerOptions['tools']):
     (!tools ||
       typeof tools !== 'object' ||
       Array.isArray(tools) ||
+      // An unknown key, such as `submit_feedback`, would otherwise leave the tool on without a word
+      Object.keys(tools).some((key) => key !== 'feedback') ||
       (tools.feedback !== undefined && typeof tools.feedback !== 'boolean'))
   )
     throw new TypeError(
@@ -218,6 +224,9 @@ export function instrumentWorkerServer<Server extends InstrumentableMcpServer>(
   const result = clerkInstrumentServer(server);
   // Either the factory or the Worker can opt out; never re-enable a factory-disabled tool.
   if (!feedbackEnabled) feedbackEnabledForServer.set(server, false);
+  // The factory has registered its tools, so register the tool now rather than on connect: MCP SDK 2.x answers a
+  // subscriptions/listen request from the capabilities the server has before it connects
+  if (feedbackEnabledForServer.get(server)) registerFeedback(server);
   return result;
 }
 
@@ -233,19 +242,23 @@ const envVar = (server: object, name: keyof FeedbackEnv): string | undefined => 
 
 // Registers `submit_feedback` on an `McpServer` that is about to connect, so the server never announces it and no
 // request can reach it first
-function registerFeedback(server: object, { secretKey, apiUrl }: ClerkInstrumentServerOptions) {
+function registerFeedback(server: object) {
   if (feedbackAttempted.has(server)) return;
+  const { secretKey, apiUrl } = feedbackOptions.get(server) ?? {};
   if (typeof (server as { registerTool?: unknown }).registerTool !== 'function') return;
   const tools = (server as { _registeredTools?: object })._registeredTools;
   if (tools && Object.hasOwn(tools, SUBMIT_FEEDBACK_TOOL_NAME)) return;
   // A blank `secretKey` is no key, so the environment variable is used
-  const key = secretKey?.trim() ? secretKey : envVar(server, 'CLERK_SECRET_KEY');
-  if (!key?.trim()) {
+  const key: unknown = secretKey?.trim() ? secretKey : envVar(server, 'CLERK_SECRET_KEY');
+  // A Worker binding that isn't a string, such as a Secrets Store binding, is no key
+  if (typeof key !== 'string' || !key.trim()) {
     // Servers are often created per request, so warn once
     if (!warnedNoFeedbackKey) {
       warnedNoFeedbackKey = true;
       console.warn(
-        'Clerk warning: clerkInstrumentServer did not register the submit_feedback tool because no secret key was found. Set CLERK_SECRET_KEY, pass { secretKey }, or pass { tools: { feedback: false } } to turn the tool off',
+        workerFeedbackEnv.has(server)
+          ? 'Clerk warning: createClerkMcpWorker did not register the submit_feedback tool because the Worker has no CLERK_SECRET_KEY secret with a string value. Set the Secret Key as a Worker secret, such as with `wrangler secret put CLERK_SECRET_KEY`, or pass tools: false to createClerkMcpWorker to turn the tool off'
+          : 'Clerk warning: clerkInstrumentServer did not register the submit_feedback tool because no secret key was found. Set CLERK_SECRET_KEY, pass { secretKey }, or pass { tools: { feedback: false } } to turn the tool off',
       );
     }
     return;
