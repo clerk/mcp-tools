@@ -74,6 +74,9 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        hono: ['4', '5']
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -81,7 +84,13 @@ jobs:
         with:
           node-version: '24'
           cache: 'pnpm'
-      - run: pnpm install
+      - run: pnpm install --frozen-lockfile
+      - name: Test with Hono 5
+        if: matrix.hono == '5'
+        run: pnpm add --save-dev --save-exact hono@5.0.2
+      - name: Typecheck with Hono 5
+        if: matrix.hono == '5'
+        run: pnpm typecheck
       - run: pnpm test
 
   # Exercise the minimum runtime schema version as well as the lockfile version.
