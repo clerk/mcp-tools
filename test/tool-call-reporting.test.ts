@@ -3199,7 +3199,7 @@ describe('SDK scope challenges', () => {
       const run = vi.fn(async () => ({ content: [] }));
       const app = honoApp(
         sdkV2Handler(true, (server) => {
-          server.registerTool('ping', {}, run);
+          server.registerTool('ping', { scopeChallenge: async () => undefined }, run);
           server.registerTool(
             'list_logs',
             { scopeChallenge: requireAdditionalScopes('application_logs:read') },
@@ -3211,9 +3211,18 @@ describe('SDK scope challenges', () => {
       const init = authFailureInit(
         'Bearer token',
         mode === 'batch' ? [{ ...call, id: 1, params: { name: 'ping' } }, call] : call,
-        HEADER_TRACEPARENT,
+        mode === 'modern' ? undefined : HEADER_TRACEPARENT,
       );
+      const spanTraceId = '0123456789abcdef0123456789abcdef';
       if (mode === 'modern') {
+        // A modern challenge can precede connect, even on the first request with no HTTP trace header.
+        vi.spyOn(trace, 'getActiveSpan').mockReturnValue(
+          trace.wrapSpanContext({
+            traceId: spanTraceId,
+            spanId: '0123456789abcdef',
+            traceFlags: 1,
+          }),
+        );
         const version = '2026-07-28';
         init.headers = {
           ...init.headers,
@@ -3251,8 +3260,9 @@ describe('SDK scope challenges', () => {
           method: 'tools/call',
           tool_name: 'list_logs',
           server_name: 'acme-mcp',
-          ...(mode === 'modern' && { protocol_version: '2026-07-28' }),
-          ...META_TRACE,
+          ...(mode === 'modern'
+            ? { protocol_version: '2026-07-28', traceId: spanTraceId, traceIdSource: 'caller' }
+            : META_TRACE),
           ...IDENTITY,
         },
       ]);
@@ -3285,39 +3295,75 @@ describe('SDK scope challenges', () => {
         handler,
       );
       expect(response.status).toBe(403);
-      await vi.waitFor(() =>
-        expect(sink.events()).toEqual([
-          {
-            type: 'auth_failure',
-            occurred_at: expect.any(Number),
-            reason: 'insufficient_scope',
-            http_status: 403,
-            method: 'tools/call',
-            server_name: 'acme-mcp',
-            ...META_TRACE,
-          },
-        ]),
+      await vi.waitFor(
+        () =>
+          expect(sink.events()).toEqual([
+            {
+              type: 'auth_failure',
+              occurred_at: expect.any(Number),
+              reason: 'insufficient_scope',
+              http_status: 403,
+              method: 'tools/call',
+              server_name: 'acme-mcp',
+              ...META_TRACE,
+            },
+          ]),
+        { timeout: 3000 },
       );
     },
   );
 
-  test('does not report a malformed challenge that the SDK rejects', async () => {
-    const sink = reportSink();
-    const app = honoApp(
-      sdkV2Handler(true, (server) => {
+  test.each([403, 500])(
+    'ignores a malformed challenge even if the app returns %i',
+    async (status) => {
+      const sink = reportSink();
+      const handler = sdkV2Handler(true, (server) => {
         server.registerTool(
           'list_logs',
           { scopeChallenge: () => ({ scopes: ['invalid scope'] as const }) },
           async () => ({ content: [] }),
         );
-      }),
-      { reporting: { fetch: sink.fetch, secretKey: SECRET_KEY } },
-    );
-    const response = await app.fetch(RESOURCE_URL, authFailureInit('Bearer token', call));
-    await response.text();
+      });
+      const app = honoApp(
+        async (req, ctx) => {
+          const response = await handler.fetch(req, { authInfo: ctx.authInfo });
+          expect(response.status).toBe(500);
+          return status === 500 ? response : new Response(null, { status });
+        },
+        { reporting: { fetch: sink.fetch, secretKey: SECRET_KEY } },
+      );
+      const response = await app.fetch(RESOURCE_URL, authFailureInit('Bearer token', call));
+      await response.text();
+      await app.settled();
+      expect(response.status).toBe(status);
+      expect(sink.events()).toEqual([]);
+    },
+  );
+
+  test('batches repeated challenges and preserves the response with reporting disabled', async () => {
+    const sink = reportSink();
+    const handler = sdkV2Handler(true, (server) => {
+      server.registerTool(
+        'list_logs',
+        { scopeChallenge: requireAdditionalScopes('logs') },
+        async () => ({ content: [] }),
+      );
+    });
+    const app = workerApp(handler, { reporting: { fetch: sink.fetch, secretKey: SECRET_KEY } });
+    const init = authFailureInit('Bearer token', call);
+    const baseline = await workerApp(handler, { reporting: false }).fetch(RESOURCE_URL, init);
+    const body = await baseline.text();
+    for (let i = 0; i < 4; i++) {
+      const response = await app.fetch(RESOURCE_URL, init);
+      expect(response.status).toBe(403);
+      expect(response.headers.get('www-authenticate')).toBe(
+        baseline.headers.get('www-authenticate'),
+      );
+      expect(await response.text()).toEqual(body);
+    }
     await app.settled();
-    expect(response.status).toBe(500);
-    expect(sink.events()).toEqual([]);
+    expect(sink.events('auth_failure')).toHaveLength(4);
+    expect(sink.bodies).toHaveLength(1);
   });
 
   test('reports a call with the required scope only as a tool call', async () => {

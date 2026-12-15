@@ -680,12 +680,13 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
         // Sent as the response ends, as well as on the reporter's timer and before Node.js exits: a serverless
         // function can be frozen, or the process stopped, before either runs. `close` also fires when the client
         // goes away, which `finish` does not.
-        res.once('close', () => void context.flush());
+        res.once('close', () => void context.flush(0));
         res.once('finish', () =>
           checkToolCallContext('clerkInstrumentHandler', context, reporting, {
             method: req.method,
             status: res.statusCode,
             mcpMethod: req.get('mcp-method'),
+            wwwAuthenticate: String(res.getHeader('www-authenticate') ?? ''),
           }),
         );
       }
