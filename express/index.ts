@@ -25,6 +25,7 @@ import {
   AUTH_FAILURE_BODY_LIMIT,
   beginToolCallContext,
   checkToolCallContext,
+  toolCallContextOf,
   reportAuthFailure,
   reportingKey,
   resolveReporting,
@@ -686,7 +687,9 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
             method: req.method,
             status: res.statusCode,
             mcpMethod: req.get('mcp-method'),
-            wwwAuthenticate: String(res.getHeader('www-authenticate') ?? ''),
+            wwwAuthenticate: String(
+              res.getHeader('www-authenticate') ?? context.sdkWwwAuthenticate ?? '',
+            ),
           }),
         );
       }
@@ -726,5 +729,16 @@ async function toNodeHandler(handler: Exclude<McpHandler, Function>): Promise<No
       { cause: error },
     );
   }
-  return node.toNodeHandler(handler as Parameters<typeof node.toNodeHandler>[0]) as NodeMcpHandler;
+  // Node can send headers directly through writeHead without retaining them for getHeader.
+  const observed: Exclude<McpHandler, Function> = {
+    async fetch(request, options) {
+      const response = await handler.fetch(request, options);
+      if (response.status === 403) {
+        const context = toolCallContextOf(options?.authInfo);
+        if (context) context.sdkWwwAuthenticate = response.headers.get('www-authenticate');
+      }
+      return response;
+    },
+  };
+  return node.toNodeHandler(observed as Parameters<typeof node.toNodeHandler>[0]) as NodeMcpHandler;
 }

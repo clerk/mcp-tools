@@ -493,7 +493,7 @@ On Cloudflare Workers, the accessor needs `AsyncLocalStorage`: enable the [`node
 
 With `reporting` on, `clerkInstrumentHandler` also reports each request it answers with a `401` or `403` challenge or a `421`: the reason, the status, the verifier's code for a rejected token, and the JSON-RPC method and tool name, read from a copy of the body. Only a `403`, whose token Clerk verified, carries the user, OAuth client, access token, and organization IDs. Reporting never retries. After a `429`, or a `503` with `Retry-After`, the SDK stops sending until the time `Retry-After` gives (60 seconds when there is none it can read, and an hour at most), and after a `403` for 5 minutes. Events still waiting or arriving in that time are dropped, not sent late.
 
-When reporting is on, `clerkInstrumentServer` and `clerkInstrumentHandler` also report a `403` from the MCP SDK 2 `scopeChallenge` option. Each rejected request or batch produces one `auth_failure` event with reason `insufficient_scope`. It does not count as an executed tool call. The same identity filters and rate limits apply. Events exclude scope names and tool arguments.
+When reporting is on, `clerkInstrumentServer` and `clerkInstrumentHandler` also report a `403` from the MCP SDK 2 `scopeChallenge` option. Each authenticated request or batch rejected by this check produces one `auth_failure` event with reason `insufficient_scope`. It does not count as an executed tool call. The same identity filters and rate limits apply. Events exclude scope names and tool arguments.
 
 ##### Turning reporting off
 

@@ -357,6 +357,7 @@ export type ToolCallContext = {
   /** SDK 2 checks scopes before dispatch. Report a candidate only if the response confirms the challenge. */
   noteScopeChallenge(request: unknown, serverName: string | undefined): void;
   reportScopeChallenge?: () => void;
+  sdkWwwAuthenticate?: string | null;
   /**
    * HTTP traceparent supplied by the adapter, including for transports that omit request headers.
    */
@@ -390,7 +391,7 @@ export type ToolCallContext = {
    */
   startHandler(requestKey: string): (thrown: { error: unknown } | undefined) => void;
   /**
-   * Sends every report that is waiting, including other requests'.
+   * Flushes reports at response end. Scope challenges use the auth failure batching delay.
    */
   flush(gatherMs?: number): Promise<void>;
 };
@@ -483,21 +484,30 @@ export function beginToolCallContext({
       ...(handler && { handler_ms: handler.handlerMs }),
     };
   };
-  let challengeReport: ReturnType<typeof reportAuthFailure> | undefined;
+  let challengeReport: Promise<void> | undefined;
   const context: ToolCallContext = {
     connected: false,
     httpTraceparent,
     noteScopeChallenge(request, serverName) {
-      if (!reporter || context.reportScopeChallenge) return;
+      if (!reporter || !reporting || !details || context.reportScopeChallenge) return;
+      // Resolve trace metadata in the resolver's async context, even before the first connect.
+      // Keep the identity verified at admission. The handler can change authInfo before it returns.
+      const occurredAt = Date.now();
+      const fields = loadOpenTelemetry()
+        .then(() => authRequestFields(caller, reporting, request, httpTraceparent))
+        .catch(() => undefined);
       context.reportScopeChallenge = () => {
-        challengeReport = reportAuthFailure({
-          caller,
-          reporting,
-          env,
-          serverName,
-          httpTraceparent,
-          answer: { failure: { reason: 'insufficient_scope' }, status: 403, authInfo },
-          body: request,
+        challengeReport = fields.then((metadata) => {
+          if (!metadata) return;
+          reporter.enqueue({
+            type: 'auth_failure',
+            occurred_at: occurredAt,
+            ...serverNameField(reporting, serverName),
+            reason: 'insufficient_scope',
+            http_status: 403,
+            ...metadata,
+            ...details,
+          });
         });
       };
     },
@@ -569,8 +579,8 @@ export function beginToolCallContext({
     },
     async flush(gatherMs) {
       if (!challengeReport) return reporter?.flush();
-      const send = await challengeReport;
-      return send?.(gatherMs);
+      await challengeReport;
+      return reporter?.drainAuthFailures(gatherMs);
     },
   };
   contexts.set(authInfo, context);
@@ -644,14 +654,12 @@ export async function reportAuthFailure({
   reporting,
   answer,
   body: bodyOrPromise,
-  serverName,
   httpTraceparent,
   env,
 }: {
   caller: string;
   reporting: ToolCallReporting | undefined;
   answer: AuthFailureAnswer;
-  serverName?: string | undefined;
   body: unknown;
   httpTraceparent?: string | null | undefined;
   env: { secretKey: string | undefined; apiUrl: string | undefined };
@@ -665,35 +673,50 @@ export async function reportAuthFailure({
     const occurredAt = Date.now();
     const { failure, status, authInfo } = answer;
     const [body] = await Promise.all([parsedBody, loadOpenTelemetry()]);
-    const first = (Array.isArray(body) ? body[0] : body) as
-      | { method?: unknown; params?: { name?: unknown; _meta?: Record<string, unknown> } | null }
-      | null
-      | undefined;
-    const method = typeof first?.method === 'string' ? first.method : undefined;
-    const toolName =
-      method === 'tools/call' && typeof first?.params?.name === 'string'
-        ? first.params.name
-        : undefined;
     const code = failure.cause?.code;
     reporter.enqueue({
       type: 'auth_failure',
       occurred_at: occurredAt,
-      ...serverNameField(reporting, serverName),
+      ...serverNameField(reporting, undefined),
       reason: failure.reason,
       http_status: status,
       // A verifier's code is an identifier, such as `token-expired`, never its message
       ...(typeof code === 'string' && VERIFIER_CODE_PATTERN.test(code) && { verifier_code: code }),
-      ...(method !== undefined && METHOD_PATTERN.test(method) && { method }),
-      ...(toolName !== undefined &&
-        isReportedTool(caller, reporting, toolName) && { tool_name: toolName }),
-      ...protocolVersionField(first?.params?._meta?.[PROTOCOL_VERSION_META_KEY]),
-      ...traceFields(selectMcpTrace(first?.params?._meta?.traceparent, httpTraceparent)),
+      ...authRequestFields(
+        caller,
+        reporting,
+        Array.isArray(body) ? body[0] : body,
+        httpTraceparent,
+      ),
       ...requestDetails(reporting, status === 403 ? authInfo : undefined),
     });
     return (gatherMs) => reporter.drainAuthFailures(gatherMs);
   } catch {
     return undefined;
   }
+}
+
+// Use the first message for a middleware rejection and the specific message the SDK challenged for a batch.
+function authRequestFields(
+  caller: string,
+  reporting: ToolCallReporting,
+  message: unknown,
+  httpTraceparent: string | null | undefined,
+) {
+  const rpc = message as
+    | { method?: unknown; params?: { name?: unknown; _meta?: Record<string, unknown> } | null }
+    | null
+    | undefined;
+  const method = typeof rpc?.method === 'string' ? rpc.method : undefined;
+  const toolName =
+    method === 'tools/call' && typeof rpc?.params?.name === 'string' ? rpc.params.name : undefined;
+  return {
+    ...(method !== undefined && METHOD_PATTERN.test(method) && { method }),
+    ...(toolName !== undefined &&
+      isReportedTool(caller, reporting, toolName) && { tool_name: toolName }),
+    ...protocolVersionField(rpc?.params?._meta?.[PROTOCOL_VERSION_META_KEY]),
+    ...traceFields(selectMcpTrace(rpc?.params?._meta?.traceparent, httpTraceparent)),
+  };
 }
 
 // Whether `reporting.tools` lets a tool's name be reported in an auth failure. A name the Backend API would refuse
@@ -763,7 +786,11 @@ export function checkToolCallContext(
   // A malformed challenge can become a 500 that the app maps to a bare 403.
   if (
     status === 403 &&
-    /^Bearer\s+error="insufficient_scope"(?:,|$)/i.test(wwwAuthenticate ?? '')
+    wwwAuthenticate &&
+    /^Bearer\s+/i.test(wwwAuthenticate) &&
+    /(?:^Bearer\s+|,\s*)error\s*=\s*(?:"insufficient_scope"|insufficient_scope)\s*(?:,|$)/i.test(
+      wwwAuthenticate,
+    )
   ) {
     context.reportScopeChallenge?.();
     delete context.reportScopeChallenge;

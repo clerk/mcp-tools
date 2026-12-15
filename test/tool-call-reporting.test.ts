@@ -2999,6 +2999,7 @@ async function sendToAdapter(
     return read(await route(new Request(url, withUserAgent(init))));
   }
   const app = express();
+  app.disable('x-powered-by');
   app.use((_req, _res, next) => {
     received++;
     next();
@@ -3312,6 +3313,45 @@ describe('SDK scope challenges', () => {
       );
     },
   );
+
+  test('keeps the verified identity and active trace when the handler changes context', async () => {
+    const sink = reportSink();
+    const handler = sdkV2Handler(true, (server) => {
+      server.registerTool(
+        'list_logs',
+        { scopeChallenge: requireAdditionalScopes('logs') },
+        async () => ({ content: [] }),
+      );
+    });
+    const app = honoApp(
+      async (req, ctx) => {
+        const active = vi.spyOn(trace, 'getActiveSpan').mockReturnValue(
+          trace.wrapSpanContext({
+            traceId: HEADER_TRACE_ID,
+            spanId: '0123456789abcdef',
+            traceFlags: 1,
+          }),
+        );
+        const response = await handler.fetch(req, { authInfo: ctx.authInfo });
+        active.mockRestore();
+        ctx.authInfo!.extra!.userId = 'user_changed';
+        const headers = new Headers(response.headers);
+        headers.set(
+          'www-authenticate',
+          headers.get('www-authenticate')!.replace('Bearer ', 'Bearer realm="sample", '),
+        );
+        return new Response(response.body, { status: response.status, headers });
+      },
+      { reporting: { fetch: sink.fetch, secretKey: SECRET_KEY } },
+    );
+    const response = await app.fetch(RESOURCE_URL, authFailureInit('Bearer token', call));
+    await response.text();
+    await app.settled();
+    expect(response.status).toBe(403);
+    expect(sink.events()).toEqual([
+      expect.objectContaining({ type: 'auth_failure', ...IDENTITY, ...HEADER_TRACE }),
+    ]);
+  });
 
   test.each([403, 500])(
     'ignores a malformed challenge even if the app returns %i',
