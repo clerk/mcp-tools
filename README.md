@@ -491,6 +491,8 @@ The SDK forwards `traceparent` on its own direct Clerk API calls made in an inst
 
 On Cloudflare Workers, the accessor needs `AsyncLocalStorage`: enable the [`nodejs_als` compatibility flag](https://developers.cloudflare.com/workers/runtime-apis/nodejs/#enable-nodejs-in-a-workers-project) if Node.js compatibility isn't already enabled. Without async context support, trace IDs are still reported, but the accessor returns `undefined`.
 
+When the MCP SDK sends a `403` scope challenge before a handler runs, Clerk records one `auth_failure` event with reason `insufficient_scope`. The request does not count as an executed tool call. If the SDK rejects a batch, the event identifies the message that required more scopes. The event excludes scope names and tool arguments.
+
 With `reporting` on, `clerkInstrumentHandler` also reports each request it answers with a `401` or `403` challenge or a `421`: the reason, the status, the verifier's code for a rejected token, and the JSON-RPC method and tool name, read from a copy of the body. Only a `403`, whose token Clerk verified, carries the user, OAuth client, access token, and organization IDs. Reporting never retries. After a `429`, or a `503` with `Retry-After`, the SDK stops sending until the time `Retry-After` gives (60 seconds when there is none it can read, and an hour at most), and after a `403` for 5 minutes. Events still waiting or arriving in that time are dropped, not sent late.
 
 ##### Turning reporting off

@@ -354,6 +354,9 @@ export type ToolCallContext = {
    * Whether an instrumented server took a message of this request.
    */
   connected: boolean;
+  /** The SDK checks scopes before dispatch. Only a 403 confirms that it accepted the challenge. */
+  noteScopeChallenge(request: unknown, serverName: string | undefined): void;
+  reportScopeChallenge?: () => void;
   /**
    * HTTP traceparent supplied by the adapter, including for transports that omit request headers.
    */
@@ -483,6 +486,19 @@ export function beginToolCallContext({
   const context: ToolCallContext = {
     connected: false,
     httpTraceparent,
+    noteScopeChallenge(request, serverName) {
+      if (!reporter || !reporting || !details || context.reportScopeChallenge) return;
+      const event: AuthFailureEvent = {
+        type: 'auth_failure',
+        occurred_at: Date.now(),
+        reason: 'insufficient_scope',
+        http_status: 403,
+        ...serverNameField(reporting, serverName),
+        ...authRequestFields(caller, reporting, request, httpTraceparent),
+        ...details,
+      };
+      context.reportScopeChallenge = () => reporter.enqueue(event);
+    },
     startToolCall(toolName, serverName, requestKey, protocolVersion, trace) {
       if (!reporter || !reporting || !details) return undefined;
       const allowed = toolsAllow(
@@ -641,15 +657,6 @@ export async function reportAuthFailure({
     const occurredAt = Date.now();
     const { failure, status, authInfo } = answer;
     const [body] = await Promise.all([parsedBody, loadOpenTelemetry()]);
-    const first = (Array.isArray(body) ? body[0] : body) as
-      | { method?: unknown; params?: { name?: unknown; _meta?: Record<string, unknown> } | null }
-      | null
-      | undefined;
-    const method = typeof first?.method === 'string' ? first.method : undefined;
-    const toolName =
-      method === 'tools/call' && typeof first?.params?.name === 'string'
-        ? first.params.name
-        : undefined;
     const code = failure.cause?.code;
     reporter.enqueue({
       type: 'auth_failure',
@@ -659,17 +666,41 @@ export async function reportAuthFailure({
       http_status: status,
       // A verifier's code is an identifier, such as `token-expired`, never its message
       ...(typeof code === 'string' && VERIFIER_CODE_PATTERN.test(code) && { verifier_code: code }),
-      ...(method !== undefined && METHOD_PATTERN.test(method) && { method }),
-      ...(toolName !== undefined &&
-        isReportedTool(caller, reporting, toolName) && { tool_name: toolName }),
-      ...protocolVersionField(first?.params?._meta?.[PROTOCOL_VERSION_META_KEY]),
-      ...traceFields(selectMcpTrace(first?.params?._meta?.traceparent, httpTraceparent)),
+      ...authRequestFields(
+        caller,
+        reporting,
+        Array.isArray(body) ? body[0] : body,
+        httpTraceparent,
+      ),
       ...requestDetails(reporting, status === 403 ? authInfo : undefined),
     });
     return (gatherMs) => reporter.drainAuthFailures(gatherMs);
   } catch {
     return undefined;
   }
+}
+
+// Use the first message for a middleware rejection and the specific message the SDK challenged for a batch.
+function authRequestFields(
+  caller: string,
+  reporting: ToolCallReporting,
+  message: unknown,
+  httpTraceparent: string | null | undefined,
+) {
+  const rpc = message as
+    | { method?: unknown; params?: { name?: unknown; _meta?: Record<string, unknown> } | null }
+    | null
+    | undefined;
+  const method = typeof rpc?.method === 'string' ? rpc.method : undefined;
+  const toolName =
+    method === 'tools/call' && typeof rpc?.params?.name === 'string' ? rpc.params.name : undefined;
+  return {
+    ...(method !== undefined && METHOD_PATTERN.test(method) && { method }),
+    ...(toolName !== undefined &&
+      isReportedTool(caller, reporting, toolName) && { tool_name: toolName }),
+    ...protocolVersionField(rpc?.params?._meta?.[PROTOCOL_VERSION_META_KEY]),
+    ...traceFields(selectMcpTrace(rpc?.params?._meta?.traceparent, httpTraceparent)),
+  };
 }
 
 // Whether `reporting.tools` lets a tool's name be reported in an auth failure. A name the Backend API would refuse
@@ -715,6 +746,7 @@ function serverNameField(reporting: ToolCallReporting, serverName: string | unde
 }
 
 /**
+ * Reports a 403 from the SDK before dispatch. A malformed challenge can produce a 500 instead.
  * Warns once when a POST that reached the handler and succeeded never reached an instrumented server, the sign of a
  * server created without `clerkInstrumentServer`. A `subscriptions/listen` stream never connects a server.
  */
@@ -729,6 +761,10 @@ export function checkToolCallContext(
   }: { method: string; status: number; mcpMethod: string | null | undefined },
 ) {
   if (!context || !reporting || context.connected) return;
+  if (status === 403) {
+    context.reportScopeChallenge?.();
+    return;
+  }
   if (method !== 'POST' || status < 200 || status >= 300 || mcpMethod === 'subscriptions/listen')
     return;
   warnOnce(

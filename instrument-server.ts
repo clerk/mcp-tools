@@ -187,8 +187,35 @@ export function clerkInstrumentServer<Server extends InstrumentableMcpServer>(
         restoreStart?.();
       }
     };
+  observeScopeChallenges(server);
   timeHandlers(server);
   return server;
+}
+
+// SDK 2 checks scopes before onmessage, and on modern HTTP even before connect. Both paths
+// call this resolver once per message until one challenges the entire request.
+function observeScopeChallenges(server: object) {
+  type Input = { authInfo?: unknown; request: unknown };
+  const target = server as { resolveScopeChallenge?: (input: Input) => unknown };
+  const resolve = target.resolveScopeChallenge;
+  if (typeof resolve !== 'function') return;
+  Reflect.set(target, 'resolveScopeChallenge', function (this: unknown, input: Input) {
+    const result = resolve.call(this, input);
+    const observe = (challenge: unknown) => {
+      try {
+        if (challenge) {
+          toolCallContextOf(input.authInfo)?.noteScopeChallenge(
+            input.request,
+            serverInfoOf(server).name,
+          );
+        }
+      } catch {}
+      return challenge;
+    };
+    return typeof (result as PromiseLike<unknown> | null)?.then === 'function'
+      ? Promise.resolve(result).then(observe)
+      : observe(result);
+  });
 }
 
 type Callback = (this: unknown, ...args: unknown[]) => unknown;
