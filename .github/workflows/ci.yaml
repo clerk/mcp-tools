@@ -85,7 +85,7 @@ jobs:
           node-version: '24'
           cache: 'pnpm'
       - run: pnpm install --frozen-lockfile
-      - name: Test with Hono 5
+      - name: Install Hono 5
         if: matrix.hono == '5'
         run: pnpm add --save-dev --save-exact hono@5.0.2
       - name: Typecheck with Hono 5
