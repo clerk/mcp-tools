@@ -1,5 +1,11 @@
 # @clerk/mcp-tools
 
+## 1.2.1
+
+### Patch Changes
+
+- cc6f203: Allow Hono 5 as a peer dependency for the Hono adapter.
+
 ## 1.2.0
 
 ### Minor Changes
