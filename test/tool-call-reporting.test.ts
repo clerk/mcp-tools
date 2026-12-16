@@ -3356,6 +3356,52 @@ describe('SDK scope challenges', () => {
     ]);
   });
 
+  test.each([
+    ['Basic realm="proxy", Bearer error="insufficient_scope"', true],
+    ['Bearer realm="service, scope", error = insufficient_scope, Basic realm="proxy"', true],
+    ['Basic realm="x", bEaReR realm="proxy", ERROR="insufficient_scope"', true],
+    [
+      'Bearer error="invalid_token", error_description="retry, error=insufficient_scope, later"',
+      false,
+    ],
+    [String.raw`Bearer realm="a\", error=insufficient_scope, b"`, false],
+    ['Bearer realm="service", Basic error="insufficient_scope"', false],
+    ['Basic realm="x, Bearer error=insufficient_scope, y"', false],
+    ['Bearer error="invalid_token"', false],
+    ['Bearer error="INSUFFICIENT_SCOPE"', false],
+  ] as const)(
+    'checks the Bearer error in %s without changing the response',
+    async (header, report) => {
+      const sink = reportSink();
+      const handler = sdkV2Handler(true, (server) => {
+        server.registerTool(
+          'list_logs',
+          { scopeChallenge: requireAdditionalScopes('logs') },
+          async () => ({ content: [] }),
+        );
+      });
+      const app = honoApp(
+        async (req, ctx) => {
+          const response = await handler.fetch(req, { authInfo: ctx.authInfo });
+          const headers = new Headers(response.headers);
+          headers.set('www-authenticate', header);
+          return new Response(response.body, { status: response.status, headers });
+        },
+        { reporting: { fetch: sink.fetch, secretKey: SECRET_KEY } },
+      );
+      const response = await app.fetch(RESOURCE_URL, authFailureInit('Bearer token', call));
+      await response.text();
+      await app.settled();
+      expect(response.status).toBe(403);
+      expect(response.headers.get('www-authenticate')).toBe(header);
+      expect(sink.events()).toEqual(
+        report
+          ? [expect.objectContaining({ type: 'auth_challenge', reason: 'insufficient_scope' })]
+          : [],
+      );
+    },
+  );
+
   test.each([403, 500])(
     'ignores a malformed challenge even if the app returns %i',
     async (status) => {

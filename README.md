@@ -493,7 +493,18 @@ On Cloudflare Workers, the accessor needs `AsyncLocalStorage`: enable the [`node
 
 With `reporting` on, `clerkInstrumentHandler` also reports each request it answers with a `401` or `403` challenge or a `421`: the reason, the status, the verifier's code for a rejected token, and the JSON-RPC method and tool name, read from a copy of the body. Only a `403`, whose token Clerk verified, carries the user, OAuth client, access token, and organization IDs. Reporting never retries. After a `429`, or a `503` with `Retry-After`, the SDK stops sending until the time `Retry-After` gives (60 seconds when there is none it can read, and an hour at most), and after a `403` for 5 minutes. Events still waiting or arriving in that time are dropped, not sent late.
 
-When reporting is on, `clerkInstrumentServer` and `clerkInstrumentHandler` also report a `403` from the MCP SDK 2 `scopeChallenge` option. A request or batch that needs a token or additional scopes produces one `auth_challenge` event with reason `missing_token` or `insufficient_scope`. Other refusals remain `auth_failure` events. Neither counts as an executed tool call. The same identity filters and rate limits apply. A 403 can include `missing_scopes` with up to 16 missing scope names of up to 64 characters each. Events exclude granted scopes, bearer tokens and tool arguments.
+##### Auth challenges and failures
+
+The middleware and MCP SDK 2 report one event per request or batch when a client needs a token or additional scopes. The SDK's `scopeChallenge` check can return a 403 before the tool handler runs. For a batch, that event identifies the message that triggered the challenge. Neither event type counts as a tool call.
+
+| Event type       | Reason                                                                              |
+| ---------------- | ----------------------------------------------------------------------------------- |
+| `auth_challenge` | `missing_token` (401) or `insufficient_scope` (403)                                 |
+| `auth_failure`   | Other refusals, such as `invalid_token`, `malformed_token` or `misdirected_request` |
+
+**Breaking change for event filters.** Earlier versions reported both middleware challenges as `auth_failure`. Include both event types to find all refusals. Historical records keep their original type. This change does not affect the OAuth response or the adapter's auth failure callback.
+
+A 403 can include `missing_scopes`. The field is omitted if the list exceeds 16 names or a name exceeds 64 characters. Reports exclude granted scopes, bearer tokens and tool arguments. Both event types share the same identity and tool filters and rate limit.
 
 ##### Turning reporting off
 

@@ -788,6 +788,35 @@ function serverNameField(reporting: ToolCallReporting, serverName: string | unde
   return name !== undefined && SERVER_NAME_PATTERN.test(name) ? { server_name: name } : {};
 }
 
+// A proxy can add other schemes. A comma separates parameters or challenges only outside quotes.
+function hasBearerScopeError(header: string): boolean {
+  let bearer = false;
+  let quoted = false;
+  let start = 0;
+  for (let i = 0; i <= header.length; i++) {
+    if (quoted && header[i] === '\\') {
+      i++;
+      continue;
+    }
+    if (header[i] === '"') quoted = !quoted;
+    if (quoted || (i < header.length && header[i] !== ',')) continue;
+
+    let part = header.slice(start, i).trim();
+    start = i + 1;
+    // Whitespace before '=' belongs to a parameter, not a new scheme.
+    const scheme = /^([^\s=]+)(?:[ \t]+(?=[^\s=])|$)/.exec(part);
+    if (scheme) {
+      bearer = scheme[1]!.toLowerCase() === 'bearer';
+      part = part.slice(scheme[0].length);
+    }
+    if (bearer) {
+      const value = /^error[ \t]*=[ \t]*(.*)$/i.exec(part)?.[1];
+      if (value === 'insufficient_scope' || value === '"insufficient_scope"') return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Reports a confirmed SDK challenge before dispatch.
  * Warns once when a POST that reached the handler and succeeded never reached an instrumented server, the sign of a
@@ -811,14 +840,7 @@ export function checkToolCallContext(
 ) {
   if (!context || !reporting || context.connected) return;
   // A malformed challenge can become a 500 that the app maps to a bare 403.
-  if (
-    status === 403 &&
-    wwwAuthenticate &&
-    /^Bearer\s+/i.test(wwwAuthenticate) &&
-    /(?:^Bearer\s+|,\s*)error\s*=\s*(?:"insufficient_scope"|insufficient_scope)\s*(?:,|$)/i.test(
-      wwwAuthenticate,
-    )
-  ) {
+  if (status === 403 && wwwAuthenticate && hasBearerScopeError(wwwAuthenticate)) {
     context.reportScopeChallenge?.();
     delete context.reportScopeChallenge;
     return;
