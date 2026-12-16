@@ -39,7 +39,7 @@ type ScopeToken<S extends string> = string extends S
 
 type ScopeTokens<T extends readonly string[]> = { [K in keyof T]: ScopeToken<T[K]> };
 
-function isScopeToken(scope: unknown): scope is string {
+export function isScopeToken(scope: unknown): scope is string {
   return typeof scope === 'string' && SCOPE_TOKEN.test(scope);
 }
 

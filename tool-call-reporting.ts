@@ -1,5 +1,6 @@
-// Reports MCP activity to the Clerk Backend API: tool calls, auth failures, and initialize, list, resource read and
+// Reports MCP activity to the Clerk Backend API: tool calls, auth challenges and failures, and initialize, list, resource read and
 // prompt get requests. Not a package entry point.
+import { missingScopes, isScopeToken } from './scope-challenge';
 import { version } from './package.json';
 import type { AuthInfo } from './mcp-types';
 import type { McpAuthFailure } from './server';
@@ -242,8 +243,9 @@ type ToolCallEvent = McpEventBase & {
   handler_ms?: number;
 };
 
-type AuthFailureEvent = McpEventBase & {
-  type: 'auth_failure';
+type AuthEvent = McpEventBase & {
+  type: 'auth_failure' | 'auth_challenge';
+  missing_scopes?: string[];
   reason: McpAuthFailure['reason'];
   http_status: number;
   verifier_code?: string;
@@ -288,7 +290,7 @@ type PromptGetEvent = McpEventBase &
 
 type RequestEvent = ClientInitializedEvent | ListRequestEvent | ResourceReadEvent | PromptGetEvent;
 
-type McpEvent = ToolCallEvent | AuthFailureEvent | RequestEvent;
+type McpEvent = ToolCallEvent | AuthEvent | RequestEvent;
 
 type WithoutBase<Event> = Event extends unknown
   ? Omit<Event, keyof McpEventBase | keyof HandledRequestFields> &
@@ -355,7 +357,7 @@ export type ToolCallContext = {
    */
   connected: boolean;
   /** SDK 2 checks scopes before dispatch. Report a candidate only if the response confirms the challenge. */
-  noteScopeChallenge(request: unknown, serverName: string | undefined): void;
+  noteScopeChallenge(request: unknown, serverName: string | undefined, challenge: unknown): void;
   reportScopeChallenge?: () => void;
   sdkWwwAuthenticate?: string | null;
   /**
@@ -488,11 +490,12 @@ export function beginToolCallContext({
   const context: ToolCallContext = {
     connected: false,
     httpTraceparent,
-    noteScopeChallenge(request, serverName) {
+    noteScopeChallenge(request, serverName, challenge) {
       if (!reporter || !reporting || !details || context.reportScopeChallenge) return;
       // Resolve trace metadata in the resolver's async context, even before the first connect.
       // Keep the identity verified at admission. The handler can change authInfo before it returns.
       const occurredAt = Date.now();
+      const scopes = scopeFields(challenge, authInfo);
       const fields = loadOpenTelemetry()
         .then(() => authRequestFields(caller, reporting, request, httpTraceparent))
         .catch(() => undefined);
@@ -500,7 +503,8 @@ export function beginToolCallContext({
         challengeReport = fields.then((metadata) => {
           if (!metadata) return;
           reporter.enqueue({
-            type: 'auth_failure',
+            type: 'auth_challenge',
+            ...scopes,
             occurred_at: occurredAt,
             ...serverNameField(reporting, serverName),
             reason: 'insufficient_scope',
@@ -627,11 +631,29 @@ export function untilSmallBodyRead(
   ]).finally(() => clearTimeout(timer));
 }
 
+// The challenge can repeat granted scopes. Omit the field if it cannot be reported in full.
+function scopeFields(
+  challenge: unknown,
+  authInfo: AuthInfo | undefined,
+): { missing_scopes?: string[] } {
+  try {
+    const scopes = (challenge as { scopes?: unknown } | undefined)?.scopes;
+    if (authInfo && Array.isArray(scopes) && scopes.every(isScopeToken)) {
+      const missing = [...new Set(missingScopes(scopes, authInfo))];
+      if (missing.length && missing.length <= 16 && missing.every((scope) => scope.length <= 64)) {
+        return { missing_scopes: missing };
+      }
+    }
+  } catch {}
+  return {};
+}
+
 /**
  * Why `clerkInstrumentHandler` answered a request with a 401, 403 or 421, and, for a 403, the auth info of the token
  * that lacked the scopes.
  */
 export type AuthFailureAnswer = {
+  requiredScopes?: readonly string[] | undefined;
   failure: McpAuthFailure;
   status: number;
   authInfo: AuthInfo | undefined;
@@ -675,7 +697,12 @@ export async function reportAuthFailure({
     const [body] = await Promise.all([parsedBody, loadOpenTelemetry()]);
     const code = failure.cause?.code;
     reporter.enqueue({
-      type: 'auth_failure',
+      type:
+        failure.reason === 'missing_token' || failure.reason === 'insufficient_scope'
+          ? 'auth_challenge'
+          : 'auth_failure',
+      ...(failure.reason === 'insufficient_scope' &&
+        scopeFields({ scopes: answer.requiredScopes }, authInfo)),
       occurred_at: occurredAt,
       ...serverNameField(reporting, undefined),
       reason: failure.reason,
@@ -729,7 +756,7 @@ function isReportedTool(caller: string, reporting: ToolCallReporting, toolName: 
       reporting,
       toolName,
       'auth-failure',
-      `an auth failure was reported without the name of ${toolName}`,
+      `an auth event was reported without the name of ${toolName}`,
     )
   );
 }
@@ -1069,7 +1096,7 @@ export function createReporter(
     if (authWindowCount >= MAX_AUTH_FAILURES_PER_WINDOW) {
       warnOnce(
         'auth-failure-rate',
-        `Clerk warning: ${caller} reports at most ${MAX_AUTH_FAILURES_PER_WINDOW} auth failures a minute, so it dropped some`,
+        `Clerk warning: ${caller} reports at most ${MAX_AUTH_FAILURES_PER_WINDOW} auth challenges and failures a minute, so it dropped some`,
       );
       return;
     }
@@ -1092,7 +1119,7 @@ export function createReporter(
         );
         return;
       }
-      if (event.type === 'auth_failure') {
+      if (event.type === 'auth_failure' || event.type === 'auth_challenge') {
         enqueueAuthFailure(queued);
         return;
       }

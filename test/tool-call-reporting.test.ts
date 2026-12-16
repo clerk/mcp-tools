@@ -115,6 +115,7 @@ const typesOf = (value: object) =>
 
 const REQUIRED_FIELDS: Record<string, string[]> = {
   tool_call: ['type', 'occurred_at', 'tool_name', 'status', 'duration_ms'],
+  auth_challenge: ['type', 'occurred_at', 'reason', 'http_status'],
   auth_failure: ['type', 'occurred_at', 'reason', 'http_status'],
   client_initialized: ['type', 'occurred_at'],
   list_request: ['type', 'occurred_at', 'method'],
@@ -917,7 +918,7 @@ describe('clerkInstrumentHandler from @clerk/mcp-tools/express', () => {
       // Well before the one-second timer would send it
       await vi.waitFor(() => expect(sink.events()).toHaveLength(1), { timeout: 300 });
     });
-    expect(sink.events()[0]).toMatchObject({ type: 'auth_failure', reason: 'missing_token' });
+    expect(sink.events()[0]).toMatchObject({ type: 'auth_challenge', reason: 'missing_token' });
   });
 
   test('sends a burst of auth failures in fewer requests to the Backend API than there were failures', async () => {
@@ -2619,7 +2620,7 @@ describe('reporting options', () => {
         'Clerk warning: clerkInstrumentHandler reporting.tools threw RangeError, so the call to ping was not reported',
       ],
       [
-        'Clerk warning: clerkInstrumentHandler reporting.tools threw RangeError, so an auth failure was reported without the name of ping',
+        'Clerk warning: clerkInstrumentHandler reporting.tools threw RangeError, so an auth event was reported without the name of ping',
       ],
     ]);
   });
@@ -3150,7 +3151,7 @@ test.each(['valid', 'invalid', 'absent'] as const)(
     const fields = valid ? { traceId, traceIdSource: 'caller' } : META_TRACE;
     expect(sink.events()).toEqual([
       expect.objectContaining({ type: 'tool_call', ...fields }),
-      expect.objectContaining({ type: 'auth_failure', ...fields }),
+      expect.objectContaining({ type: 'auth_challenge', ...fields }),
     ]);
   },
 );
@@ -3254,8 +3255,9 @@ describe('SDK scope challenges', () => {
       expect(run).not.toHaveBeenCalled();
       expect(sink.events()).toEqual([
         {
-          type: 'auth_failure',
+          type: 'auth_challenge',
           occurred_at: expect.any(Number),
+          missing_scopes: ['application_logs:read'],
           reason: 'insufficient_scope',
           http_status: 403,
           method: 'tools/call',
@@ -3277,7 +3279,7 @@ describe('SDK scope challenges', () => {
       const handler = sdkV2Handler(true, (server) => {
         server.registerTool(
           'list_logs',
-          { scopeChallenge: async () => ({ scopes: ['logs'] as const }) },
+          { scopeChallenge: async () => ({ scopes: ['profile', 'logs', 'logs'] as const }) },
           async () => ({ content: [] }),
         );
       });
@@ -3300,8 +3302,9 @@ describe('SDK scope challenges', () => {
         () =>
           expect(sink.events()).toEqual([
             {
-              type: 'auth_failure',
+              type: 'auth_challenge',
               occurred_at: expect.any(Number),
+              missing_scopes: ['logs'],
               reason: 'insufficient_scope',
               http_status: 403,
               method: 'tools/call',
@@ -3349,7 +3352,7 @@ describe('SDK scope challenges', () => {
     await app.settled();
     expect(response.status).toBe(403);
     expect(sink.events()).toEqual([
-      expect.objectContaining({ type: 'auth_failure', ...IDENTITY, ...HEADER_TRACE }),
+      expect.objectContaining({ type: 'auth_challenge', ...IDENTITY, ...HEADER_TRACE }),
     ]);
   });
 
@@ -3380,6 +3383,21 @@ describe('SDK scope challenges', () => {
     },
   );
 
+  test('keeps the challenge but omits oversized scope lists', async () => {
+    const sink = reportSink();
+    const app = honoApp(sdkV2Handler(), {
+      requiredScopes: Array.from({ length: 17 }, (_, i) => 'read:' + i),
+      reporting: { fetch: sink.fetch, secretKey: SECRET_KEY },
+    });
+    const response = await app.fetch(RESOURCE_URL, authFailureInit('Bearer token', call));
+    expect(response.status).toBe(403);
+    await app.settled();
+    expect(sink.events()).toEqual([
+      expect.objectContaining({ type: 'auth_challenge', reason: 'insufficient_scope' }),
+    ]);
+    expect(sink.events()[0]).not.toHaveProperty('missing_scopes');
+  });
+
   test('batches repeated challenges and preserves the response with reporting disabled', async () => {
     const sink = reportSink();
     const handler = sdkV2Handler(true, (server) => {
@@ -3402,7 +3420,7 @@ describe('SDK scope challenges', () => {
       expect(await response.text()).toEqual(body);
     }
     await app.settled();
-    expect(sink.events('auth_failure')).toHaveLength(4);
+    expect(sink.events('auth_challenge')).toHaveLength(4);
     expect(sink.bodies).toHaveLength(1);
   });
 
@@ -3483,7 +3501,12 @@ describe.each<AuthFailureAdapter>(['hono', 'express', 'next', 'fetch'])(
         options: { requiredScopes: ['profile', 'admin'] },
         url: RESOURCE_URL,
         status: 403,
-        event: { reason: 'insufficient_scope', http_status: 403, ...IDENTITY },
+        event: {
+          reason: 'insufficient_scope',
+          http_status: 403,
+          missing_scopes: ['admin'],
+          ...IDENTITY,
+        },
       },
       {
         name: 'a request to an origin no resourceUrl lists',
@@ -3511,7 +3534,10 @@ describe.each<AuthFailureAdapter>(['hono', 'express', 'next', 'fetch'])(
         await reported(sink, answer.received);
         expect(sink.events()).toEqual(
           Array.from({ length: answer.received }, () => ({
-            type: 'auth_failure',
+            type:
+              event.reason === 'missing_token' || event.reason === 'insufficient_scope'
+                ? 'auth_challenge'
+                : 'auth_failure',
             occurred_at: expect.any(Number),
             method: 'tools/call',
             tool_name: 'ping',
@@ -3703,8 +3729,9 @@ describe.each<AuthFailureAdapter>(['hono', 'express', 'next', 'fetch'])(
       await reported(sink);
       expect(sink.events()).toEqual([
         {
-          type: 'auth_failure',
+          type: 'auth_challenge',
           occurred_at: expect.any(Number),
+          missing_scopes: ['admin'],
           reason: 'insufficient_scope',
           http_status: 403,
           method: 'tools/call',
@@ -3746,7 +3773,7 @@ describe('auth failure reports under a burst of refused requests', () => {
     }
   });
 
-  test('keep every tool call, cap the auth failures, and batch them into few requests to the Backend API', async () => {
+  test('keep every tool call, cap the auth challenges, and batch them into few requests to the Backend API', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const sink = reportSink();
     const app = honoApp(sdkV2Handler(), {
@@ -3765,14 +3792,14 @@ describe('auth failure reports under a burst of refused requests', () => {
 
     const events = sink.events();
     expect(events.filter((event) => event.type === 'tool_call')).toHaveLength(2);
-    expect(events.filter((event) => event.type === 'auth_failure')).toHaveLength(100);
+    expect(events.filter((event) => event.type === 'auth_challenge')).toHaveLength(100);
     expect(events.filter((event) => event.type === 'client_initialized')).toHaveLength(1);
     // 103 events fit in two batches; one more each for the flushes at the end of the initialize and tool call
     // responses
     expect(sink.fetch.mock.calls.length).toBeLessThanOrEqual(4);
     expect(warn.mock.calls).toEqual([
       [
-        'Clerk warning: clerkInstrumentHandler reports at most 100 auth failures a minute, so it dropped some',
+        'Clerk warning: clerkInstrumentHandler reports at most 100 auth challenges and failures a minute, so it dropped some',
       ],
     ]);
   });
@@ -3864,7 +3891,7 @@ describe('auth failure reports under a burst of refused requests', () => {
     }
     release();
     await context.flush();
-    await vi.waitFor(() => expect(sink.events('auth_failure')).toHaveLength(100));
+    await vi.waitFor(() => expect(sink.events('auth_challenge')).toHaveLength(100));
 
     const sent = new Set(sink.calls().map((event) => event.tool_name));
     expect(sent.has('tool_0')).toBe(true);
@@ -4143,7 +4170,7 @@ describe.each<AuthFailureAdapter>(['hono', 'express', 'next', 'fetch'])(
       );
 
       await vi.waitFor(() => expect(sink.events()).toHaveLength(2), { timeout: 3000 });
-      expect(sink.events().map((event) => event.type)).toEqual(['tool_call', 'auth_failure']);
+      expect(sink.events().map((event) => event.type)).toEqual(['tool_call', 'auth_challenge']);
       for (const event of sink.events()) {
         for (const field of ['ip_address', 'user_agent', 'session_id_hash']) {
           expect(event).not.toHaveProperty(field);

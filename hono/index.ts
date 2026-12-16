@@ -365,6 +365,7 @@ function honoAuthenticator(
             failure: result.failure,
             status: result.status,
             authInfo: result.authInfo,
+            requiredScopes: options.requiredScopes,
           });
         } catch {}
       }

@@ -21,6 +21,7 @@ import {
   AUTH_FAILURE_BODY_LIMIT,
   beginToolCallContext,
   flushAfterResponse,
+  type AuthFailureAnswer,
   reportAuthFailure,
   reportingSecretKey,
   resolveReporting,
@@ -210,7 +211,7 @@ export function fetchInstrumentHandler<Env, Ctx>(
   const reportFailure = (
     fetchRequest: McpFetchRequest<Env, Ctx>,
     keys: ClerkEnv,
-    answer: { failure: McpAuthFailure; status: number; authInfo: AuthInfo | undefined },
+    answer: AuthFailureAnswer,
   ) => {
     if (!reporting || !reportingSecretKey(reportingCaller, reporting, reportingEnv(keys)))
       return undefined;
@@ -265,6 +266,7 @@ export function fetchInstrumentHandler<Env, Ctx>(
             failure: result.failure,
             status: result.status,
             authInfo: result.authInfo,
+            requiredScopes: authOptions.requiredScopes,
           });
         } catch {}
         if (bodyRead) await bodyRead;

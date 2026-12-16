@@ -212,6 +212,7 @@ function observeScopeChallenges(server: object) {
             toolCallContextOf(input.authInfo)?.noteScopeChallenge(
               input.request,
               serverInfoOf(server).name,
+              challenge,
             );
           }
         } catch {}
