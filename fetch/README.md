@@ -212,7 +212,7 @@ A request to the metadata URL of a listed `resourceUrl`, built as [RFC 9728 sect
 
 ## Reporting MCP activity
 
-The `missing_token` and `insufficient_scope` reasons produce `auth_challenge` events. Other refusals produce `auth_failure` events. See [Auth challenges and failures](../README.md#auth-challenges-and-failures) for filter changes and missing scopes.
+The `missing_token` and `insufficient_scope` reasons produce `auth_challenge` events. Other refusals produce `auth_failure` events. See [Auth challenges and failures](../README.md#auth-challenges-and-failures) for details about missing scopes.
 
 By default, Clerk records authenticated tool calls and `initialize` (or `server/discover`), list, resource read and prompt get requests for your instance's MCP analytics and audit log. To turn reporting off, pass `reporting: false`: see [Turning reporting off](#turning-reporting-off). Anonymous requests allowed through are not reported. Clerk also records each request the auth check answers with a `401` or `403` challenge or a `421` (not the metadata route's `421` for an unlisted origin). Tool arguments and results, and the client's IP address, `User-Agent`, and MCP session ID, are never sent. For an auth challenge or failure, a body whose `Content-Length` is 64 KiB or less is read before the answer, which waits at most half a second for it, since Workers can't read a request's body once its response is sent, so the report keeps the JSON-RPC method and tool name. The reports have the fields, and `reporting` takes the options, described in [the Hono reference](../hono/README.md#reporting-mcp-activity): `identity`, `tools`, `serverName`, `secretKey`, `apiUrl`, and `fetch`. In a Worker:
 

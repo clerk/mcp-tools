@@ -502,7 +502,7 @@ The middleware and MCP SDK 2 report one event per request or batch when a client
 | `auth_challenge` | `missing_token` (401) or `insufficient_scope` (403)                                 |
 | `auth_failure`   | Other refusals, such as `invalid_token`, `malformed_token` or `misdirected_request` |
 
-**Breaking change for event filters.** Earlier versions reported both middleware challenges as `auth_failure`. Include both event types to find all refusals. Historical records keep their original type. This change does not affect the OAuth response or the adapter's auth failure callback.
+Reporting does not change the OAuth response or the adapter's auth failure callback.
 
 A 403 can include `missing_scopes`. The field is omitted if the list exceeds 16 names or a name exceeds 64 characters. Reports exclude granted scopes, bearer tokens and tool arguments. Both event types share the same identity and tool filters and rate limit.
 
