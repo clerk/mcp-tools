@@ -1,5 +1,6 @@
-// Reports MCP activity to the Clerk Backend API: tool calls, auth failures, and initialize, list, resource read and
+// Reports MCP activity to the Clerk Backend API: tool calls, auth challenges and failures, and initialize, list, resource read and
 // prompt get requests. Not a package entry point.
+import { missingScopes, isScopeToken } from './scope-challenge';
 import { version } from './package.json';
 import type { AuthInfo } from './mcp-types';
 import type { McpAuthFailure } from './server';
@@ -242,8 +243,9 @@ type ToolCallEvent = McpEventBase & {
   handler_ms?: number;
 };
 
-type AuthFailureEvent = McpEventBase & {
-  type: 'auth_failure';
+type AuthEvent = McpEventBase & {
+  type: 'auth_failure' | 'auth_challenge';
+  missing_scopes?: string[];
   reason: McpAuthFailure['reason'];
   http_status: number;
   verifier_code?: string;
@@ -288,7 +290,7 @@ type PromptGetEvent = McpEventBase &
 
 type RequestEvent = ClientInitializedEvent | ListRequestEvent | ResourceReadEvent | PromptGetEvent;
 
-type McpEvent = ToolCallEvent | AuthFailureEvent | RequestEvent;
+type McpEvent = ToolCallEvent | AuthEvent | RequestEvent;
 
 type WithoutBase<Event> = Event extends unknown
   ? Omit<Event, keyof McpEventBase | keyof HandledRequestFields> &
@@ -354,6 +356,10 @@ export type ToolCallContext = {
    * Whether an instrumented server took a message of this request.
    */
   connected: boolean;
+  /** SDK 2 checks scopes before dispatch. Report a candidate only if the response confirms the challenge. */
+  noteScopeChallenge(request: unknown, serverName: string | undefined, challenge: unknown): void;
+  reportScopeChallenge?: () => void;
+  sdkWwwAuthenticate?: string | null;
   /**
    * HTTP traceparent supplied by the adapter, including for transports that omit request headers.
    */
@@ -387,9 +393,9 @@ export type ToolCallContext = {
    */
   startHandler(requestKey: string): (thrown: { error: unknown } | undefined) => void;
   /**
-   * Sends every report that is waiting, including other requests'.
+   * Flushes reports at response end. Scope challenges use the auth failure batching delay.
    */
-  flush(): Promise<void>;
+  flush(gatherMs?: number): Promise<void>;
 };
 
 const contexts = new WeakMap<AuthInfo, ToolCallContext>();
@@ -480,9 +486,35 @@ export function beginToolCallContext({
       ...(handler && { handler_ms: handler.handlerMs }),
     };
   };
+  let challengeReport: Promise<void> | undefined;
   const context: ToolCallContext = {
     connected: false,
     httpTraceparent,
+    noteScopeChallenge(request, serverName, challenge) {
+      if (!reporter || !reporting || !details || context.reportScopeChallenge) return;
+      // Resolve trace metadata in the resolver's async context, even before the first connect.
+      // Keep the identity verified at admission. The handler can change authInfo before it returns.
+      const occurredAt = Date.now();
+      const scopes = scopeFields(challenge, authInfo);
+      const fields = loadOpenTelemetry()
+        .then(() => authRequestFields(caller, reporting, request, httpTraceparent))
+        .catch(() => undefined);
+      context.reportScopeChallenge = () => {
+        challengeReport = fields.then((metadata) => {
+          if (!metadata) return;
+          reporter.enqueue({
+            type: 'auth_challenge',
+            ...scopes,
+            occurred_at: occurredAt,
+            ...serverNameField(reporting, serverName),
+            reason: 'insufficient_scope',
+            http_status: 403,
+            ...metadata,
+            ...details,
+          });
+        });
+      };
+    },
     startToolCall(toolName, serverName, requestKey, protocolVersion, trace) {
       if (!reporter || !reporting || !details) return undefined;
       const allowed = toolsAllow(
@@ -549,7 +581,11 @@ export function beginToolCallContext({
         });
       };
     },
-    flush: () => reporter?.flush() ?? Promise.resolve(),
+    async flush(gatherMs) {
+      if (!challengeReport) return reporter?.flush();
+      await challengeReport;
+      return reporter?.drainAuthFailures(gatherMs);
+    },
   };
   contexts.set(authInfo, context);
   return context;
@@ -595,11 +631,29 @@ export function untilSmallBodyRead(
   ]).finally(() => clearTimeout(timer));
 }
 
+// The challenge can repeat granted scopes. Omit the field if it cannot be reported in full.
+function scopeFields(
+  challenge: unknown,
+  authInfo: AuthInfo | undefined,
+): { missing_scopes?: string[] } {
+  try {
+    const scopes = (challenge as { scopes?: unknown } | undefined)?.scopes;
+    if (authInfo && Array.isArray(scopes) && scopes.every(isScopeToken)) {
+      const missing = [...new Set(missingScopes(scopes, authInfo))];
+      if (missing.length && missing.length <= 16 && missing.every((scope) => scope.length <= 64)) {
+        return { missing_scopes: missing };
+      }
+    }
+  } catch {}
+  return {};
+}
+
 /**
  * Why `clerkInstrumentHandler` answered a request with a 401, 403 or 421, and, for a 403, the auth info of the token
  * that lacked the scopes.
  */
 export type AuthFailureAnswer = {
+  requiredScopes?: readonly string[] | undefined;
   failure: McpAuthFailure;
   status: number;
   authInfo: AuthInfo | undefined;
@@ -641,35 +695,55 @@ export async function reportAuthFailure({
     const occurredAt = Date.now();
     const { failure, status, authInfo } = answer;
     const [body] = await Promise.all([parsedBody, loadOpenTelemetry()]);
-    const first = (Array.isArray(body) ? body[0] : body) as
-      | { method?: unknown; params?: { name?: unknown; _meta?: Record<string, unknown> } | null }
-      | null
-      | undefined;
-    const method = typeof first?.method === 'string' ? first.method : undefined;
-    const toolName =
-      method === 'tools/call' && typeof first?.params?.name === 'string'
-        ? first.params.name
-        : undefined;
     const code = failure.cause?.code;
     reporter.enqueue({
-      type: 'auth_failure',
+      type:
+        failure.reason === 'missing_token' || failure.reason === 'insufficient_scope'
+          ? 'auth_challenge'
+          : 'auth_failure',
+      ...(failure.reason === 'insufficient_scope' &&
+        scopeFields({ scopes: answer.requiredScopes }, authInfo)),
       occurred_at: occurredAt,
       ...serverNameField(reporting, undefined),
       reason: failure.reason,
       http_status: status,
       // A verifier's code is an identifier, such as `token-expired`, never its message
       ...(typeof code === 'string' && VERIFIER_CODE_PATTERN.test(code) && { verifier_code: code }),
-      ...(method !== undefined && METHOD_PATTERN.test(method) && { method }),
-      ...(toolName !== undefined &&
-        isReportedTool(caller, reporting, toolName) && { tool_name: toolName }),
-      ...protocolVersionField(first?.params?._meta?.[PROTOCOL_VERSION_META_KEY]),
-      ...traceFields(selectMcpTrace(first?.params?._meta?.traceparent, httpTraceparent)),
+      ...authRequestFields(
+        caller,
+        reporting,
+        Array.isArray(body) ? body[0] : body,
+        httpTraceparent,
+      ),
       ...requestDetails(reporting, status === 403 ? authInfo : undefined),
     });
     return (gatherMs) => reporter.drainAuthFailures(gatherMs);
   } catch {
     return undefined;
   }
+}
+
+// Use the first message for a middleware rejection and the specific message the SDK challenged for a batch.
+function authRequestFields(
+  caller: string,
+  reporting: ToolCallReporting,
+  message: unknown,
+  httpTraceparent: string | null | undefined,
+) {
+  const rpc = message as
+    | { method?: unknown; params?: { name?: unknown; _meta?: Record<string, unknown> } | null }
+    | null
+    | undefined;
+  const method = typeof rpc?.method === 'string' ? rpc.method : undefined;
+  const toolName =
+    method === 'tools/call' && typeof rpc?.params?.name === 'string' ? rpc.params.name : undefined;
+  return {
+    ...(method !== undefined && METHOD_PATTERN.test(method) && { method }),
+    ...(toolName !== undefined &&
+      isReportedTool(caller, reporting, toolName) && { tool_name: toolName }),
+    ...protocolVersionField(rpc?.params?._meta?.[PROTOCOL_VERSION_META_KEY]),
+    ...traceFields(selectMcpTrace(rpc?.params?._meta?.traceparent, httpTraceparent)),
+  };
 }
 
 // Whether `reporting.tools` lets a tool's name be reported in an auth failure. A name the Backend API would refuse
@@ -682,7 +756,7 @@ function isReportedTool(caller: string, reporting: ToolCallReporting, toolName: 
       reporting,
       toolName,
       'auth-failure',
-      `an auth failure was reported without the name of ${toolName}`,
+      `an auth event was reported without the name of ${toolName}`,
     )
   );
 }
@@ -714,7 +788,37 @@ function serverNameField(reporting: ToolCallReporting, serverName: string | unde
   return name !== undefined && SERVER_NAME_PATTERN.test(name) ? { server_name: name } : {};
 }
 
+// A proxy can add other schemes. A comma separates parameters or challenges only outside quotes.
+function hasBearerScopeError(header: string): boolean {
+  let bearer = false;
+  let quoted = false;
+  let start = 0;
+  for (let i = 0; i <= header.length; i++) {
+    if (quoted && header[i] === '\\') {
+      i++;
+      continue;
+    }
+    if (header[i] === '"') quoted = !quoted;
+    if (quoted || (i < header.length && header[i] !== ',')) continue;
+
+    let part = header.slice(start, i).trim();
+    start = i + 1;
+    // Whitespace before '=' belongs to a parameter, not a new scheme.
+    const scheme = /^([^\s=]+)(?:[ \t]+(?=[^\s=])|$)/.exec(part);
+    if (scheme) {
+      bearer = scheme[1]!.toLowerCase() === 'bearer';
+      part = part.slice(scheme[0].length);
+    }
+    if (bearer) {
+      const value = /^error[ \t]*=[ \t]*(.*)$/i.exec(part)?.[1];
+      if (value === 'insufficient_scope' || value === '"insufficient_scope"') return true;
+    }
+  }
+  return false;
+}
+
 /**
+ * Reports a confirmed SDK challenge before dispatch.
  * Warns once when a POST that reached the handler and succeeded never reached an instrumented server, the sign of a
  * server created without `clerkInstrumentServer`. A `subscriptions/listen` stream never connects a server.
  */
@@ -726,9 +830,21 @@ export function checkToolCallContext(
     method,
     status,
     mcpMethod,
-  }: { method: string; status: number; mcpMethod: string | null | undefined },
+    wwwAuthenticate,
+  }: {
+    method: string;
+    status: number;
+    mcpMethod: string | null | undefined;
+    wwwAuthenticate: string | null;
+  },
 ) {
   if (!context || !reporting || context.connected) return;
+  // A malformed challenge can become a 500 that the app maps to a bare 403.
+  if (status === 403 && wwwAuthenticate && hasBearerScopeError(wwwAuthenticate)) {
+    context.reportScopeChallenge?.();
+    delete context.reportScopeChallenge;
+    return;
+  }
   if (method !== 'POST' || status < 200 || status >= 300 || mcpMethod === 'subscriptions/listen')
     return;
   warnOnce(
@@ -1002,7 +1118,7 @@ export function createReporter(
     if (authWindowCount >= MAX_AUTH_FAILURES_PER_WINDOW) {
       warnOnce(
         'auth-failure-rate',
-        `Clerk warning: ${caller} reports at most ${MAX_AUTH_FAILURES_PER_WINDOW} auth failures a minute, so it dropped some`,
+        `Clerk warning: ${caller} reports at most ${MAX_AUTH_FAILURES_PER_WINDOW} auth challenges and failures a minute, so it dropped some`,
       );
       return;
     }
@@ -1025,7 +1141,7 @@ export function createReporter(
         );
         return;
       }
-      if (event.type === 'auth_failure') {
+      if (event.type === 'auth_failure' || event.type === 'auth_challenge') {
         enqueueAuthFailure(queued);
         return;
       }
@@ -1172,6 +1288,7 @@ export async function flushAfterResponse(
       method: request.method,
       status: response.status,
       mcpMethod: request.headers.get('mcp-method'),
+      wwwAuthenticate: response.headers.get('www-authenticate'),
     });
     ended();
   });

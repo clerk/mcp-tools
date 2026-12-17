@@ -126,7 +126,7 @@
       "tool_name": "ping"
     },
     {
-      "type": "auth_failure",
+      "type": "auth_challenge",
       "occurred_at": 1795605601250,
       "traceId": "a0892f3577b34da6a3ce929d0e0e4700",
       "traceIdSource": "caller",
@@ -137,10 +137,13 @@
       "reason": "insufficient_scope",
       "http_status": 403,
       "method": "tools/call",
-      "tool_name": "ping"
+      "tool_name": "ping",
+      "missing_scopes": [
+        "admin"
+      ]
     },
     {
-      "type": "auth_failure",
+      "type": "auth_challenge",
       "occurred_at": 1795605601500,
       "traceId": "17221a9b0463460fa714f5086d1e0031",
       "traceIdSource": "generated",
@@ -151,7 +154,7 @@
       "tool_name": "ping"
     },
     {
-      "type": "auth_failure",
+      "type": "auth_challenge",
       "occurred_at": 1795605604000,
       "traceId": "17221a9b0463460fa714f5086d1e0032",
       "traceIdSource": "generated",
@@ -161,7 +164,7 @@
       "tool_name": "ping"
     },
     {
-      "type": "auth_failure",
+      "type": "auth_challenge",
       "occurred_at": 1795605605750,
       "traceId": "a0892f3577b34da6a3ce929d0e0e4700",
       "traceIdSource": "caller",

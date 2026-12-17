@@ -25,6 +25,7 @@ import {
   AUTH_FAILURE_BODY_LIMIT,
   beginToolCallContext,
   checkToolCallContext,
+  toolCallContextOf,
   reportAuthFailure,
   reportingKey,
   resolveReporting,
@@ -205,6 +206,7 @@ function expressAuthenticator(
             failure: result.failure,
             status: result.status,
             authInfo: result.authInfo,
+            requiredScopes: options.requiredScopes,
           });
         } catch {}
       }
@@ -680,12 +682,15 @@ export function clerkInstrumentHandler(handler: McpHandler, options: McpAuthOpti
         // Sent as the response ends, as well as on the reporter's timer and before Node.js exits: a serverless
         // function can be frozen, or the process stopped, before either runs. `close` also fires when the client
         // goes away, which `finish` does not.
-        res.once('close', () => void context.flush());
+        res.once('close', () => void context.flush(0));
         res.once('finish', () =>
           checkToolCallContext('clerkInstrumentHandler', context, reporting, {
             method: req.method,
             status: res.statusCode,
             mcpMethod: req.get('mcp-method'),
+            wwwAuthenticate: String(
+              res.getHeader('www-authenticate') ?? context.sdkWwwAuthenticate ?? '',
+            ),
           }),
         );
       }
@@ -725,5 +730,16 @@ async function toNodeHandler(handler: Exclude<McpHandler, Function>): Promise<No
       { cause: error },
     );
   }
-  return node.toNodeHandler(handler as Parameters<typeof node.toNodeHandler>[0]) as NodeMcpHandler;
+  // Node can send headers directly through writeHead without retaining them for getHeader.
+  const observed: Exclude<McpHandler, Function> = {
+    async fetch(request, options) {
+      const response = await handler.fetch(request, options);
+      if (response.status === 403) {
+        const context = toolCallContextOf(options?.authInfo);
+        if (context) context.sdkWwwAuthenticate = response.headers.get('www-authenticate');
+      }
+      return response;
+    },
+  };
+  return node.toNodeHandler(observed as Parameters<typeof node.toNodeHandler>[0]) as NodeMcpHandler;
 }
